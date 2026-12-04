@@ -1,0 +1,39 @@
+# ============================================================
+# BlueBox UI — Git 忽略规则
+# ============================================================
+
+# ★ 本机运行状态，每台机器不同，绝不能提交
+#    记录上次使用的 ComfyUI 路径（绝对路径，只对我自己有意义）
+.comfyui-last-used
+
+# 日志与临时输出
+*.log
+logs/
+proxy.log
+server.log
+
+# Python 缓存
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.pytest_cache/
+
+# 本地虚拟环境
+.venv/
+venv/
+env/
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+*.swp
+*.swo
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# 系统备份文件
+*.bak
+*~
+*.tmp

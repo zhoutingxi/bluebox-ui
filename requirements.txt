@@ -1,0 +1,21 @@
+# Dependencies for the optional thumbnail proxy (thumbnail-proxy.py).
+#
+# YOU PROBABLY DO NOT NEED THIS.
+#
+# ComfyUI already requires Pillow: it is listed in ComfyUI's own
+# requirements.txt as `Pillow>=10.1.0`. So any machine that can run
+# ComfyUI already has Pillow installed, and this proxy will find it
+# automatically -- no extra install step.
+#
+# Install this file only in the unusual case where the proxy reports
+# "No Python with Pillow found", e.g. ComfyUI lives outside the
+# standard ComfyUI_windows_portable folder and only a bare system
+# Python (without Pillow) is available:
+#
+#     pip install -r requirements.txt
+#
+# Or simply install Pillow into whichever Python you prefer:
+#
+#     pip install Pillow
+
+Pillow>=10.1.0
