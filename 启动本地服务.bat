@@ -39,16 +39,50 @@ if errorlevel 1 (
     ping -n 4 127.0.0.1 >nul
 )
 
-echo   Looking for Python with Pillow ...
+rem ------------------------------------------------------------
+rem  Fast path: is ComfyUI ALREADY running on 8188?
+rem
+rem  If yes we can skip the drive scan entirely - and borrow the
+rem  python_embeded that ComfyUI itself is using, which is by
+rem  definition the right interpreter for the proxy.
+rem
+rem  WHY this is safe: detect-comfyui.ps1 only REPORTS. It never
+rem  starts or stops ComfyUI.
+rem ------------------------------------------------------------
+set "COMFY_RUNNING="
+for /f "usebackq delims=" %%R in (`powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0detect-comfyui.ps1"`) do (
+    if not defined COMFY_RUNNING set "COMFY_RUNNING=%%R"
+)
+
+set "PY="
+if defined COMFY_RUNNING (
+    if /i not "%COMFY_RUNNING%"=="RUNNING_NO_PYDIR" (
+        rem Got the exact python_embeded from the live process.
+        if exist "%COMFY_RUNNING%\python.exe" (
+            set "PY=%COMFY_RUNNING%\python.exe"
+            echo   ComfyUI is already running - reusing its Python.
+        )
+    ) else (
+        echo   ComfyUI is already running, but its Python could not be located.
+    )
+)
 
 rem ------------------------------------------------------------
-rem  Delegate the search to PowerShell: it can test each candidate
-rem  properly (including quoting paths with spaces).
+rem  Normal path: no running ComfyUI (or Python not resolvable).
+rem  find-python.ps1 reads comfy-root.txt / comfy-cache.txt on its
+rem  own, so a pack remembered by the one-click launcher is honoured.
 rem ------------------------------------------------------------
-set "PY="
+if not defined PY call :find_python
+goto :python_ready
+
+:find_python
+echo   Looking for Python with Pillow ...
 for /f "usebackq delims=" %%P in (`powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0find-python.ps1"`) do (
     if not defined PY set "PY=%%P"
 )
+goto :eof
+
+:python_ready
 
 rem Prefer pythonw.exe so the proxy runs without a console window
 set "PYW="

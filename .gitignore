@@ -37,3 +37,9 @@ desktop.ini
 *.bak
 *~
 *.tmp
+
+# ★ 本机运行状态：记录上次选中的 ComfyUI 包路径（绝对路径，只对本机有意义）
+comfy-root.txt
+# ★ 扫描缓存：本机 ComfyUI 包位置（每台机器不同）
+comfy-cache.txt
+

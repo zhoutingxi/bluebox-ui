@@ -175,8 +175,21 @@ if errorlevel 1 (
 
 echo   Looking for Python with Pillow ...
 set "PY="
-for /f "usebackq delims=" %%P in (`powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0find-python.ps1"`) do (
+rem
+rem  Pass the picked ComfyUI pack so the proxy uses ITS python_embeded.
+rem  Rationale: with several repacks installed, name-based scanning
+rem  could select a DIFFERENT pack than the user just chose above.
+rem  When COMFY_ROOT is empty (ComfyUI skipped / not found), the
+rem  finder falls back to scanning + comfy-root.txt on its own.
+set "PYFIND_ARGS="
+if defined COMFY_ROOT set "PYFIND_ARGS=-ComfyRoot ""%COMFY_ROOT%"""
+for /f "usebackq delims=" %%P in (`powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0find-python.ps1" !PYFIND_ARGS!`) do (
     if not defined PY set "PY=%%P"
+)
+
+rem Remember the pack so "start proxy only" stays consistent.
+if defined COMFY_ROOT (
+    >"%~dp0comfy-root.txt" echo !COMFY_ROOT!
 )
 
 rem Prefer pythonw.exe so the proxy runs without a console window

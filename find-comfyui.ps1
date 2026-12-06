@@ -10,6 +10,22 @@
 #  workflows) while the page still connects normally on 8188,
 #  so the user might not notice.
 #
+#  CACHE (comfy-cache.txt)
+#  -----------------------
+#  Scanning every drive on every launch is wasteful once the
+#  folders are known. Results are cached next to this script:
+#
+#    1. Read cache -> verify each recorded root still has
+#       run_nvidia_gpu.bat. Surviving entries are reused as-is.
+#    2. Only when the cache is missing or every entry went
+#       stale do we fall back to a full scan.
+#
+#  We still rescan when the cache is empty because a user may
+#  have just installed a new pack. Stale entries are dropped
+#  automatically, so moving/deleting a pack self-heals.
+#
+#  To force a rescan, delete comfy-cache.txt.
+#
 #  NOTE: keep this file ASCII-only. Windows PowerShell 5.1 reads
 #  .ps1 as ANSI, so non-ASCII characters can break parsing.
 # ============================================================
@@ -19,6 +35,50 @@ $ErrorActionPreference = 'SilentlyContinue'
 $here = $PSScriptRoot
 if (-not $here) { $here = Split-Path -Parent $MyInvocation.MyCommand.Path }
 
+$cacheFile = Join-Path $here 'comfy-cache.txt'
+
+# ------------------------------------------------------------------
+#  Helper: a root is valid when it still contains run_nvidia_gpu.bat
+#  (or run_cpu.bat, for CPU-only packs).
+# ------------------------------------------------------------------
+function Test-Root([string]$path) {
+    if (-not $path) { return $false }
+
+    $drive = $null
+    if ($path -match '^([A-Za-z]):') { $drive = $Matches[1] + ':' }
+    if ($drive -and -not (Test-Path -LiteralPath ($drive + '\'))) { return $false }
+
+    if (Test-Path -LiteralPath (Join-Path $path 'run_nvidia_gpu.bat')) { return $true }
+    if (Test-Path -LiteralPath (Join-Path $path 'run_cpu.bat')) { return $true }
+    return $false
+}
+
+# ------------------------------------------------------------------
+#  1) Try the cache first
+# ------------------------------------------------------------------
+$cached = New-Object System.Collections.Generic.List[string]
+$cacheWasUsed = $false
+
+if (Test-Path -LiteralPath $cacheFile) {
+    $lines = Get-Content -LiteralPath $cacheFile -ErrorAction SilentlyContinue
+    foreach ($raw in $lines) {
+        $path = $raw.Trim()
+        if (-not $path) { continue }
+        if (Test-Root $path) {
+            if (-not $cached.Contains($path)) { [void]$cached.Add($path) }
+        }
+    }
+    if ($cached.Count -gt 0) { $cacheWasUsed = $true }
+}
+
+if ($cacheWasUsed) {
+    foreach ($p in $cached) { Write-Output $p }
+    exit 0
+}
+
+# ------------------------------------------------------------------
+#  2) Full scan (cache missing, or all cached roots went stale)
+# ------------------------------------------------------------------
 $found = New-Object System.Collections.Generic.List[string]
 $seen = @{}
 
@@ -33,9 +93,7 @@ function Add-Root([string]$path) {
     if ($path -match '^([A-Za-z]):') { $drive = $Matches[1] + ':' }
     if ($drive -and -not (Test-Path -LiteralPath ($drive + '\'))) { return }
 
-    $bat = Join-Path $path 'run_nvidia_gpu.bat'
-    if (-not $bat) { return }
-    if (-not (Test-Path -LiteralPath $bat)) { return }
+    if (-not (Test-Root $path)) { return }
 
     $full = [System.IO.Path]::GetFullPath($path).TrimEnd('\')
     $key = $full.ToLowerInvariant()
@@ -67,6 +125,30 @@ foreach ($letter in ([char[]](67..90))) {
                 Where-Object { $_.Name -like 'ComfyUI*' } |
                 ForEach-Object { Add-Root $_.FullName }
         }
+}
+
+# 4) Also pick up repack folders that do NOT start with "ComfyUI"
+#    (Aki / 秋叶 and similar bundles use their own names).
+#    Detected by the presence of python_embeded\python.exe + a run_*.bat.
+foreach ($letter in ([char[]](67..90))) {
+    $driveRoot = "${letter}:\"
+    if (-not (Test-Path -LiteralPath $driveRoot)) { continue }
+    Get-ChildItem -LiteralPath $driveRoot -Directory -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -notlike 'ComfyUI*' } |
+        ForEach-Object {
+            $cand = $_.FullName
+            $hasPy = Test-Path -LiteralPath (Join-Path $cand 'python_embeded\python.exe')
+            if ($hasPy -and (Test-Root $cand)) { Add-Root $cand }
+        }
+}
+
+# ------------------------------------------------------------------
+#  3) Write cache
+# ------------------------------------------------------------------
+if ($found.Count -gt 0) {
+    try {
+        $found | Set-Content -LiteralPath $cacheFile -Encoding UTF8
+    } catch { }
 }
 
 foreach ($f in $found) {
