@@ -708,6 +708,7 @@ select#modelSelect:focus{
   align-items:start;
   justify-content: start;
 }
+
 .gallery-list::-webkit-scrollbar{
   width:5px;
 }
@@ -731,25 +732,57 @@ select#modelSelect:focus{
   min-width:0;
   justify-self:stretch;
 }
+
+/* ★ 视频条目在缩略图未生成时的占位
+   首帧抓取是异步的，真空期用底色 + ▶ 顶上，避免破图 */
+.gallery-thumb-placeholder {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.45);
+  color: rgba(255, 255, 255, 0.5);
+  font-size: 20px;
+}
+
+/* 视频条目标记：左上角小播放符，和图片一眼区分 */
+.gallery-video-badge {
+  position: absolute;
+  left: 4px;
+  top: 4px;
+  width: 16px;
+  height: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 3px;
+  background: rgba(0, 0, 0, 0.6);
+  color: #fff;
+  font-size: 9px;
+  line-height: 1;
+  pointer-events: none;
+  z-index: 3;
+}
 .gallery-item:hover{
+  /* 悬停只做轻微放大 + 柔光，不画边框，避免和选中态叠出第二层 */
   transform:scale(1.02);
-  border-color:var(--accent-color);
-  box-shadow:0 0 0 3px rgba(0,122,255,0.25);
+  box-shadow:0 0 0 3px rgba(0,122,255,0.18);
 }
-.gallery-item.active::after{
-  content:"";
-  position:absolute;
-  inset:0;
-  border-radius:var(--radius-sm);
-  pointer-events:none;
-  z-index:3;
-  box-shadow:
-    inset 0 0 0 3px var(--accent-color),
-    inset 0 0 0 5px rgba(255,255,255,0.25);
-}
+/* ★ 图库项的「选中」视觉：统一成一套，避免出现一层/两层框
+   ------------------------------------------------------------
+   之前有两个互不相干的状态样式：
+     · .active        —— 当前预览项，用了 border + ::after 双层内描边
+     · .multi-selected —— 多选项，用的是 outline（单层）
+   于是用户看到「有时一层有时两层」，非常迷惑。
+   现在统一：
+     · 当前预览项 + 多选项  → 同一个蓝色外框（2px outline）
+     · 只是当前项加一点柔光，用于区分「正在预览」
+   两套规则都只画一个圈，不会再叠出第二层。 */
 .gallery-item.active{
-  border-color:var(--accent-color);
-  box-shadow:0 0 0 2px rgba(0,122,255,0.25);
+  outline:2px solid var(--accent-color);
+  outline-offset:-2px;
+  box-shadow:0 0 0 3px rgba(0,122,255,0.22);
 }
 .gallery-item img{
   position:absolute;
@@ -776,6 +809,14 @@ select#modelSelect:focus{
   z-index:2;
   cursor:pointer;
   transition:var(--transition-all);
+}
+
+/* ★ 多选高亮：只用一个蓝色外框，不加任何角标 */
+.gallery-item.multi-selected,
+.snap-item.multi-selected {
+  outline: 2px solid var(--accent-color, #007aff);
+  outline-offset: -2px;
+  box-shadow: 0 0 0 3px rgba(0, 122, 255, 0.22);
 }
 .gallery-item-del:hover{
   background:rgba(200,0,0,0.8);
@@ -825,6 +866,19 @@ select#modelSelect:focus{
   text-overflow: ellipsis;
 }
 
+/* 图库预览：尺寸与时长之间的分隔 —— 时钟图标 + 更宽间距 */
+.gallery-preview-dur-sep {
+    display: inline-flex;
+    align-items: center;
+    margin-left: 9px;      /* 尺寸与时长的间距 */
+    margin-right: 4px;     /* 图标与时长数字的间距 */
+    color: inherit;
+    opacity: 0.72;
+}
+.gallery-preview-dur {
+    font-variant-numeric: tabular-nums;
+}
+
 .gallery-preview-title .gallery-preview-size {
   /* ★ 尺寸与标题之间留出明显间隔，避免连成一片看不清 */
   margin-left: 15px;
@@ -857,6 +911,18 @@ select#modelSelect:focus{
   object-fit: contain;
   display: block;
   cursor: pointer;
+}
+
+/* ★ 视频与图片尺寸规则完全一致（object-fit: contain 等比装入）
+   这样切换图片/视频时预览窗大小不跳变。 */
+.gallery-preview-area video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+  cursor: pointer;
+  background: rgba(0, 0, 0, 0.25);
+  outline: none;
 }
 
 .gallery-preview-placeholder {
@@ -1791,11 +1857,10 @@ body.dark-text .preview-size {
 }
 .image-zoom-overlay .zoom-wrapper img {
   transition: none;
-  will-change: transform;
-  image-rendering: auto;
-  pointer-events: none;
+  /* will-change: transform 已移除 —— 它会让大图提前分配合成层纹理，
+     在 4K + 150% 缩放 + 非整数缩放比下 Chrome 可能只栅格化一部分，
+     表现为「只显示上半截 + 底部彩色噪点」。缩放时浏览器会自动提升，无需声明。 */
   /* ★ 布局约束：解决超大图缩放/拖动卡顿
-     ------------------------------------------------------------
      transform:scale() 只做视觉变换，不改变布局尺寸。
      若不给 <img> 布局约束，它的布局尺寸就等于图片固有尺寸
      （如 14000×10000 = 1.4 亿像素）。
@@ -2286,16 +2351,18 @@ body.pro-mode .workflow-node-item.gray {
 }
 
 body.pro-mode .gallery-item {
+  /* 用 outline 而不是 border：border 会和选中态的 outline 叠成两层框 */
   border-radius: 4px !important;
-  border: 1px solid var(--pro-border) !important;
+  outline: 1px solid var(--pro-border);
+  outline-offset: -1px;
 }
 
 body.pro-mode .gallery-item.active {
-  border-color: rgba(255, 255, 255, 0.30) !important;
+  outline-color: rgba(255, 255, 255, 0.30) !important;
 }
 
 body.pro-mode .gallery-item:hover {
-  border-color: rgba(255, 255, 255, 0.25) !important;
+  outline-color: rgba(255, 255, 255, 0.25) !important;
 }
 
 body.pro-mode .preview-image {
@@ -3715,11 +3782,11 @@ body.pro-mode .comfyui-params-btn#stopExecutionBtn {
     </div>
 
     <div class="gallery-card">
-<input type="file" id="fileInput" accept="image/*" multiple style="display:none;">
+<input type="file" id="fileInput" accept="image/*,video/*,.mp4,.webm,.mkv,.mov,.m4v" multiple style="display:none;">
       <div class="gallery-title">
   <button class="gallery-title-btn btn btn-primary" onclick="document.getElementById('fileInput').click()">
     <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-image-up"><path d="M10.3 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v10l-3.1-3.1a2 2 0 0 0-2.814.014L6 21"/><path d="m14 19.5 3-3 3 3"/><path d="M17 22v-5.5"/><circle cx="9" cy="9" r="2"/></svg>
-    添加图片
+    添加图片 / 视频
   </button>
 
   <button class="gallery-title-btn btn btn-danger" onclick="clearAllImages()">
@@ -3786,7 +3853,8 @@ body.pro-mode .comfyui-params-btn#stopExecutionBtn {
         <div class="image-preview-stage" id="mainPreviewStage">
           <div class="image-preview-title-badge"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-eye preview-icon"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/></svg>Preview image<span class="image-preview-size" id="mainPreviewSize"></span></div>
           <div class="image-preview-placeholder" id="imagePreviewPlaceholder">
-            🖼️ 请从左侧图库或下方快照条选择一张图
+            仅显示工作流生成的图或视频，不可直接用于图生图<br>
+            需要图生图请点击下方「传库」按钮
           </div>
           <img class="image-preview-img" id="mainPreviewImg" style="display:none;" alt="主预览">
         </div>
@@ -4009,6 +4077,15 @@ body.pro-mode .comfyui-params-btn#stopExecutionBtn {
 <span id="previewSizeInfo" style="display:none;"></span>
 <button id="previewEditBtn" style="display:none;"></button>
 
+<!-- ★ 视频支持工具库：类型识别、预览元素、首帧封面、尺寸读取
+     独立成文件，避免主页代码继续膨胀。
+     必须在下面内联脚本之前加载，因为主流程会用到 window.VideoMode。 -->
+<script src="video-mode.js"></script>
+
+<!-- ★ 视频编辑器桥接：把选中的视频交给 video-editor.html
+     用 sessionStorage 传递地址列表（体积小，不经过后端）。 -->
+<script src="video-editor-bridge.js"></script>
+
 <script>
 
 /* ============================================================
@@ -4136,8 +4213,112 @@ function clearDataUrlCache() {
  *   - 无"原尺寸满屏闪现"
  *   - 弹窗淡入
  * ============================================================ */
-async function openImageViewer(src) {
+async function openImageViewer(src, item) {
     if (!src) return;
+
+    /* ★ 视频走独立分支
+       ------------------------------------------------------------
+       下面的流程是围绕图片设计的：toDataURL 转内联、new Image 预加载、
+       滚轮缩放/中键平移作用于 <img> 的 transform。
+       视频既不能转 dataURL（体积巨大），也不能用 img 预加载，
+       缩放/平移对播放器也没有意义，所以单独处理：
+
+         · 直接 <video controls autoplay loop> 原生播放器
+         · 保留遮罩、关闭按钮、Esc 关闭这些基础交互
+         · 不做缩放/平移/幻灯片（按需求约定，视频不支持这些） */
+    /* ★ 类型判定：条目信息优先，其次才看 URL
+       ------------------------------------------------------------
+       外部导入的视频用 blob: URL，光看地址分不出类型（blob 无扩展名），
+       所以有 item 时直接用 VideoMode.isVideoItem(item)，
+       它先看 mediaKind 再看 name/url，最可靠。 */
+    const _isVideo = item
+        ? !!(window.VideoMode && window.VideoMode.isVideoItem(item))
+        : !!(window.VideoMode && window.VideoMode.isVideoUrl(src));
+    if (_isVideo) {
+        closeZoomWindow();
+
+        const overlay = document.createElement('div');
+        overlay.className = 'image-zoom-overlay';
+        overlay.id = 'zoomOverlay';
+        overlay.style.background = getComputedStyle(document.documentElement)
+            .getPropertyValue('--bg-card').trim() || 'rgba(50,50,50,0.92)';
+
+        /* 播放器外框：限制最大尺寸，居中显示 */
+        const box = document.createElement('div');
+        box.style.cssText = 'position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:60px 40px;box-sizing:border-box;';
+
+        const v = document.createElement('video');
+        v.src = src;
+        v.controls = true;
+        v.autoplay = true;
+        v.loop = true;
+        v.playsInline = true;
+        v.setAttribute('playsinline', '');
+        v.style.cssText = 'max-width:100%;max-height:100%;width:auto;height:auto;border-radius:8px;box-shadow:0 20px 60px rgba(0,0,0,0.6);outline:none;background:#000;';
+        /* 先静音自动播放，成功后取消静音（浏览器策略要求） */
+        v.muted = true;
+        v.addEventListener('canplay', function () {
+            const p = v.play();
+            if (p && typeof p.catch === 'function') {
+                p.then(function () { v.muted = false; }).catch(function () { });
+            } else {
+                v.muted = false;
+            }
+        }, { once: true });
+
+        box.appendChild(v);
+        overlay.appendChild(box);
+
+        /* 右上角关闭按钮 */
+        const closeBtn = document.createElement('div');
+        closeBtn.textContent = '✕';
+        closeBtn.title = '关闭 (Esc)';
+        closeBtn.style.cssText = `
+            position:fixed;top:20px;right:24px;width:40px;height:40px;
+            display:flex;align-items:center;justify-content:center;
+            border-radius:50%;cursor:pointer;font-size:20px;line-height:1;
+            color:rgba(255,255,255,0.9);background:rgba(0,0,0,0.5);
+            backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);
+            border:1px solid rgba(255,255,255,0.12);z-index:10002;user-select:none;
+        `;
+        closeBtn.addEventListener('click', function (e) { e.stopPropagation(); closeZoomWindow(); });
+        overlay.appendChild(closeBtn);
+
+        /* 底部提示 */
+        const tipBar = document.createElement('div');
+        tipBar.textContent = '原生播放器：可调音量 / 拖进度 / 全屏 | 点击空白或按 Esc 关闭';
+        tipBar.style.cssText = `
+            position:fixed;bottom:30px;left:50%;transform:translateX(-50%);
+            background:rgba(0,0,0,0.65);backdrop-filter:blur(8px);
+            -webkit-backdrop-filter:blur(8px);color:rgba(255,255,255,0.85);
+            padding:8px 20px;border-radius:20px;font-size:13px;
+            z-index:10002;border:1px solid rgba(255,255,255,0.10);
+            user-select:none;pointer-events:none;white-space:nowrap;
+            font-family:-apple-system, BlinkMacSystemFont, "SF Pro Display", "Microsoft Yahei", sans-serif;
+            box-shadow:0 4px 24px rgba(0,0,0,0.3);
+        `;
+        overlay.appendChild(tipBar);
+
+        /* 点击空白处关闭（点在播放器上不关，避免误触） */
+        overlay.addEventListener('click', function (e) {
+            if (e.target === overlay || e.target === box) closeZoomWindow();
+        });
+
+        document.body.appendChild(overlay);
+
+        /* Esc 关闭 */
+        const keyHandler = function (e) {
+            if (e.key === 'Escape') { e.preventDefault(); closeZoomWindow(); }
+        };
+        window.addEventListener('keydown', keyHandler);
+        window._zoomKeyHandler = keyHandler;
+
+        /* 记录引用，closeZoomWindow 会据此清理 */
+        zoomOverlay = overlay;
+        zoomImg = null;
+        zoomWrapper = box;
+        return;
+    }
 
     // 1. 转 dataURL
     const safeUrl = await toDataURL(src);
@@ -4253,11 +4434,18 @@ document.body.appendChild(overlay);
      transform:scale() 作用在布局尺寸之上：视觉尺寸 = 布局尺寸 × scale。
      若按固有尺寸算：fit = 1920/14000 = 0.137，
      视觉尺寸 = 1920 × 0.137 ≈ 263px —— 图被缩成一小块。 */
+/* 容器可用尺寸（扣掉 40px 边距：给底部提示条和滚动条留空间） */
 const _vw = window.innerWidth - 40;
 const _vh = window.innerHeight - 40;
 
-const _layoutW = img.clientWidth || preload.naturalWidth;
-const _layoutH = img.clientHeight || preload.naturalHeight;
+/* 两个 || 原本各自兜底，图片解码未完成时可能出现
+   clientWidth>0 而 clientHeight=0（或反之），
+   于是混成「宽度用布局值、高度用固有值」的失真比例，
+   导致 fitScale 偏大、图片被放大后裁掉下半截。
+   改为：两者同时有效才用布局尺寸，否则一起退回固有尺寸。 */
+const _hasLayout = (img.clientWidth > 0 && img.clientHeight > 0);
+const _layoutW = _hasLayout ? img.clientWidth : preload.naturalWidth;
+const _layoutH = _hasLayout ? img.clientHeight : preload.naturalHeight;
 const _fitScale = Math.min(_vw / _layoutW, _vh / _layoutH);
 
 zoomTransform = { scale: _fitScale, translateX: 0, translateY: 0 };
@@ -5255,26 +5443,64 @@ function _handleProgressState(data) {
 
         let runningPct = null;
         let anyFinished = false;
+        let runningId = null;
 
         for (let i = 0; i < keys.length; i++) {
-            const n = nodes[keys[i]];
+            const nid = keys[i];
+            const n = nodes[nid];
             if (!n) continue;
 
             const v = Number(n.value) || 0;
             const mx = Number(n.max) || 0;
             const st = n.state;
 
-            if (st === 'finished' || st === 'error') { anyFinished = true; continue; }
+            if (st === 'finished' || st === 'error') {
+                anyFinished = true;
+                /* 清掉它的计时，避免下次复用旧时间 */
+                delete _nodeStartTs[nid];
+                continue;
+            }
 
             if (mx > 0) {
                 runningPct = (v / mx) * 100;
             }
+
+            /* 记录正在运行的节点（取第一个 running，通常只有一个） */
+            if (st === 'running' && !runningId) runningId = nid;
         }
 
         if (runningPct !== null) {
             _applyProgressPercent(runningPct);
-        } else if (anyFinished) {
-            /* 没有运行中的节点 → 保持当前显示，等下一个节点开始 */
+        }
+
+        /* ---- 节点切换检测 + 2 秒延时提示 ---- */
+        if (runningId && runningId !== _curNodeId) {
+            _curNodeId = runningId;
+            _nodeStartTs[runningId] = Date.now();
+
+            /* 之前的延时器作废 */
+            if (_nodeShowTimer) {
+                clearTimeout(_nodeShowTimer);
+                _nodeShowTimer = null;
+            }
+
+            /* 先别急着显示 —— 2 秒内完成的节点不打扰 */
+            hidePreprocessing();
+            _nodeShowTimer = setTimeout(() => {
+                _nodeShowTimer = null;
+                /* 到点了还在同一个节点上才显示 */
+                if (_curNodeId === runningId) {
+                    showPreprocessing('正在运行 ' + nodeDisplayName(runningId) + ' 节点');
+                }
+            }, NODE_HINT_DELAY);
+        } else if (!runningId) {
+            /* 没有 running 节点（阶段间隙），收起提示 */
+            _curNodeId = null;
+            if (_nodeShowTimer) {
+                clearTimeout(_nodeShowTimer);
+                _nodeShowTimer = null;
+            }
+            hidePreprocessing();
         }
     } catch (e) { /* 忽略 */ }
 }
@@ -5312,6 +5538,9 @@ function clearProgressBar() {
     isProgressActive = false;
     /* ★ 新任务开始时重置进度追踪，否则下次执行会从上次的位置继续 */
     resetProgressTracking();
+    /* 任务结束：清掉节点跟踪，收起提示 */
+    resetNodeTracking();
+    hidePreprocessing();
 }
 
 /* ============================================================
@@ -5323,16 +5552,67 @@ function clearProgressBar() {
  * ============================================================ */
 let _preprocTimer = null;
 
+/* ============================================================
+ * ★ 节点运行状态跟踪
+ * ------------------------------------------------------------
+ * 目的：把模棱两可的「工作流正在预处理模型或图片」换成
+ *       明确的「正在运行 xxx 节点」。
+ *
+ * 数据来源：progress_state 消息里的 data.nodes，每个节点带
+ *   { state, value, max }，state 为 running / finished / error。
+ *
+ * 注意 progress_state 【不给节点标题】，所以提交时先把
+ *   「节点ID → 标题」记到 _nodeTitles 里，运行时按 ID 查。
+ * ============================================================ */
+let _nodeTitles = {};        // { nodeId: "标题" }
+let _nodeStartTs = {};       // { nodeId: 开始运行的时间戳 }
+let _curNodeId = null;       // 当前正在跑的节点
+let _nodeShowTimer = null;   // 2 秒延时器
+const NODE_HINT_DELAY = 2000;   // 超过 2 秒才提示
+
+/* 清空节点跟踪状态（每次提交新任务时调用） */
+function resetNodeTracking() {
+  _nodeTitles = {};
+  _nodeStartTs = {};
+  _curNodeId = null;
+  if (_nodeShowTimer) {
+    clearTimeout(_nodeShowTimer);
+    _nodeShowTimer = null;
+  }
+}
+
+/* 从提交用的 workflow 里提取每个节点的标题 */
+function captureNodeTitles(workflow) {
+  _nodeTitles = {};
+  if (!workflow || typeof workflow !== 'object') return;
+  Object.keys(workflow).forEach((id) => {
+    const nd = workflow[id];
+    if (!nd) return;
+    /* 优先 _meta.title（用户自定义名），否则用 class_type */
+    const t = (nd._meta && nd._meta.title) || nd.class_type || ('节点' + id);
+    _nodeTitles[id] = String(t);
+  });
+}
+
+/* 取节点显示名；去掉常见的后缀噪声 */
+function nodeDisplayName(id) {
+  const raw = _nodeTitles[id] || ('节点 #' + id);
+  return raw
+    .replace(/\s*\([^)]*\)\s*$/, '')   // 去掉结尾括号
+    .replace(/[_]+/g, ' ')
+    .trim() || ('节点 #' + id);
+}
+
 function showPreprocessing(label) {
   const dock = document.getElementById('preprocessingDock');
   if (!dock) return;
 
-  const text = label || '工作流正在预处理模型或图片';
+  const text = label || '正在准备任务';
 
   dock.innerHTML =
     '<div class="pp-pill">'
-+   '<svg class="pp-spinner" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" '
-+   'fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" '
++   '<svg class="pp-spinner" xmlns="http://www.w3.org/2000/svg" width="21" height="21" viewBox="0 0 24 24" '
++   'fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" '
 +   'style="flex-shrink:0;opacity:0.9;">'
 +     '<path d="M21 12a9 9 0 1 1-6.219-8.56"/>'
 +   '</svg>'
@@ -5908,6 +6188,129 @@ function countGalleryImages() {
   statsEl.style.display = 'inline';
 }
 
+/* ============================================================
+ * ★ 多选（图像批处理 / 视频拼接的输入）
+ * ------------------------------------------------------------
+ * 两个来源各有一份选择集：
+ *   library  —— 左侧图库的索引
+ *   snapshot —— 底部快照区的索引
+ *
+ * 规则：
+ *   · Ctrl+点击 加入 / 移出
+ *   · 图像与视频不能混选（批处理语义会变得不明确）
+ *   · 切换来源时清空另一个来源的选择
+ * ============================================================ */
+const _multiSelect = {
+  library: new Set(),
+  snapshot: new Set(),
+};
+
+/** 清空某一来源（不传则清空全部） */
+function _clearMultiSelect(which) {
+  if (which && _multiSelect[which]) {
+    _multiSelect[which].clear();
+  } else {
+    _multiSelect.library.clear();
+    _multiSelect.snapshot.clear();
+  }
+  renderMultiSelectState();
+}
+
+/** 切换某一项的选中状态，返回是否仍被选中 */
+function toggleMultiSelect(which, index) {
+  const set = _multiSelect[which];
+  if (!set) return false;
+  /* 从一个来源切到另一个时，清掉旧来源 */
+  const other = which === 'library' ? 'snapshot' : 'library';
+  if (_multiSelect[other].size > 0) _multiSelect[other].clear();
+
+  if (set.has(index)) set.delete(index);
+  else set.add(index);
+  renderMultiSelectState();
+  return set.has(index);
+}
+
+/** 取当前选中项的数组（已按原顺序排序） */
+function getMultiSelectedItems() {
+  const out = [];
+  if (_multiSelect.library.size > 0) {
+    const idxs = [..._multiSelect.library].sort((a, b) => a - b);
+    for (const i of idxs) if (imageLibrary[i]) out.push(imageLibrary[i]);
+    return out;
+  }
+  if (_multiSelect.snapshot.size > 0) {
+    const idxs = [..._multiSelect.snapshot].sort((a, b) => a - b);
+    for (const i of idxs) if (window.snapshotHistory[i]) out.push(window.snapshotHistory[i]);
+    return out;
+  }
+  return out;
+}
+
+/** 判断当前多选是否纯图像 / 纯视频 / 混合 */
+function getMultiSelectKind() {
+  const items = getMultiSelectedItems();
+  if (items.length === 0) return { kind: 'empty', items };
+  let nv = 0;
+  for (const it of items) {
+    if (window.VideoMode && window.VideoMode.isVideoItem(it)) nv++;
+  }
+  if (nv === 0) return { kind: 'image', items };
+  if (nv === items.length) return { kind: 'video', items };
+  return { kind: 'mixed', items };
+}
+
+/** 刷新多选的高亮与计数提示 */
+function renderMultiSelectState() {
+  /* 只做「高亮」，不再弹任何浮动条
+     ------------------------------------------------------------
+     之前多选后会在底部弹一个「已选 N 项 [取消] [拼接编辑]」的小面板，
+     那层 UI 是多余的 —— 用户已经能看到选中标记，
+     真正要做的操作直接走左上预览窗的「编辑」按钮即可：
+       · 选中 1 个视频 → 编辑 = 单视频编辑
+       · 选中 2+ 个视频 → 编辑 = 自动拼接
+     所以这里只负责给条目加 .multi-selected 类名。 */
+
+  /* 图库项 */
+  const gl = document.getElementById('galleryList');
+  if (gl) {
+    gl.querySelectorAll('.gallery-item').forEach((el, i) => {
+      el.classList.toggle('multi-selected', _multiSelect.library.has(i));
+    });
+  }
+
+  /* 快照项 */
+  const st = document.getElementById('snapTrack');
+  if (st) {
+    const items = window.snapshotHistory || [];
+    st.querySelectorAll('.snap-item').forEach((el) => {
+      const idx = items.findIndex(s => s.id === el.dataset.snapId);
+      el.classList.toggle('multi-selected', idx >= 0 && _multiSelect.snapshot.has(idx));
+    });
+  }
+
+  /* 清掉可能残留的旧浮动条（热更新时可能还在） */
+  const oldBar = document.getElementById('multiSelectBar');
+  if (oldBar) oldBar.remove();
+}
+
+/** 批处理入口：混选时拒绝执行 */
+function runBatchOnSelection() {
+  const info = getMultiSelectKind();
+  if (info.kind === 'mixed') {
+    appendSystemMsg('⚠️ 不能同时处理图像和视频，请分开选择');
+    return;
+  }
+  if (info.kind !== 'image') {
+    appendSystemMsg('⚠️ 当前选中的不是图像');
+    return;
+  }
+  if (typeof window.batchProcessFromLibrary === 'function') {
+    window.batchProcessFromLibrary(info.items.map(it => imageLibrary.indexOf(it)).filter(i => i >= 0));
+  } else {
+    appendSystemMsg('💡 批处理功能尚未接入，已选 ' + info.items.length + ' 张图像');
+  }
+}
+
 function renderGallery() {
   /* ★ 迁移：确保所有图库 item 都有 id（旧数据补发） */
   imageLibrary.forEach((it, i) => {
@@ -5938,18 +6341,52 @@ function renderGallery() {
   galleryList.innerHTML = '';
 
   if (imageLibrary.length === 0) {
-    const emptyMsg = document.createElement('div');
-    emptyMsg.style.cssText = 'grid-column:1/-1;text-align:center;color:var(--text-secondary);padding:20px 0;font-size:14px;';
-    emptyMsg.textContent = '📭 暂无图片，点击"添加图片"上传';
-    galleryList.appendChild(emptyMsg);
-    return;
+      // 空图库提示。
+      // 用绝对定位脱离 grid（.gallery-list 是 auto-fill 网格，普通子元素会被限制在列宽内），
+      // 颜色写死白色不用 CSS 变量（var(--text-secondary) 在深色背景上太暗）。
+      const emptyMsg = document.createElement('div');
+      emptyMsg.style.position = 'absolute';
+      emptyMsg.style.left = '0';
+      emptyMsg.style.right = '0';
+      emptyMsg.style.top = '0';
+      emptyMsg.style.bottom = '0';
+      emptyMsg.style.display = 'flex';
+      emptyMsg.style.flexDirection = 'column';
+      emptyMsg.style.alignItems = 'center';
+      emptyMsg.style.justifyContent = 'center';
+      emptyMsg.style.textAlign = 'center';
+      emptyMsg.style.zIndex = '5';
+      emptyMsg.style.pointerEvents = 'none';
+      emptyMsg.style.color = '#e8e8e8';
+      emptyMsg.style.fontSize = '14px';
+      emptyMsg.style.lineHeight = '2';
+      emptyMsg.style.padding = '20px';
+  
+      emptyMsg.innerHTML =
+          '<div style="font-size:34px;line-height:1.4;margin-bottom:6px;">📭</div>' +
+          '<div style="font-weight:600;margin-bottom:10px;">暂无内容</div>' +
+          '<div style="font-size:13px;color:#c8c8c8;">点击「添加图片 / 视频」上传<br>或点击中央预览区的「传库」按钮</div>' +
+          '<div style="font-size:12.5px;color:#9a9a9a;margin-top:14px;padding-top:12px;border-top:1px dashed rgba(255,255,255,0.15);">CTRL + 左键 = 多选　·　ALT + 左键 = 对比</div>';
+  
+      galleryList.style.position = 'relative';
+      galleryList.appendChild(emptyMsg);
+      return;
   }
 
   imageLibrary.forEach((item, index) => {
-        const div = document.createElement('div');
+    const div = document.createElement('div');
     div.className = 'gallery-item';
+    /* ★ 视频条目：缩略图可能还没生成（首帧异步抓取中）
+       此时用占位底色 + ▶ 标记，避免出现 src="null" 的破图 */
+    const _isVideoItem = !!(window.VideoMode && window.VideoMode.isVideoItem(item));
+    const _thumbSrc = item.thumbnail || (item.base64 ? ("data:image/jpeg;base64," + item.base64) : "");
     div.innerHTML = `
-      <img src="${item.thumbnail}" alt="${item.name}">
+      ${_thumbSrc
+        ? `<img src="${_thumbSrc}" alt="${item.name}"${_isVideoItem ? ' style="background:rgba(0,0,0,0.4);"' : ""}>`
+        : (_isVideoItem
+            ? `<div class="gallery-thumb-placeholder">▶</div>`
+            : `<img alt="${item.name}">`)}
+      ${_isVideoItem ? '<div class="gallery-video-badge">▶</div>' : ""}
       <div class="gallery-item-del" data-index="${index}">×</div>
     `;
 
@@ -6002,23 +6439,84 @@ function renderGallery() {
     div.addEventListener('click', function(e) {
   if (e.target.classList.contains('gallery-item-del')) return;
 
-    if ((e.ctrlKey || e.metaKey) && galleryPreviewIndex >= 0 && galleryPreviewIndex !== index) {
-    e.preventDefault();
-    showCompareWindow(
-      imageLibrary[galleryPreviewIndex].original,
-      imageLibrary[index].original,
-      imageLibrary[galleryPreviewIndex].name || '图A',
-      imageLibrary[index].name || '图B'
-    );
-    return;
-  }
+    /* ★ 快捷键分工（图像与视频统一）
+       ------------------------------------------------------------
+         Alt + 点击 → 与当前预览项对比（原 Ctrl 的功能挪过来）
+         Ctrl + 点击 → 加入 / 移出多选（批处理与视频拼接的输入）
+
+       Ctrl 腾给多选，是因为视频不能做滑块对比，
+       而多选既能覆盖「图像批处理」也能覆盖「视频拼接」，更通用。 */
+    if (e.altKey && galleryPreviewIndex >= 0 && galleryPreviewIndex !== index) {
+      e.preventDefault();
+      _clearMultiSelect('library');
+      showCompareWindow(
+        imageLibrary[galleryPreviewIndex].original,
+        imageLibrary[index].original,
+        imageLibrary[galleryPreviewIndex].name || '图A',
+        imageLibrary[index].name || '图B'
+      );
+      return;
+    }
+
+    /* Ctrl+点击 加入/移出多选
+       ------------------------------------------------------------
+       注意这里【不能】要求 galleryPreviewIndex !== index：
+       多选的语义是「把当前预览项和刚点的这一项一起选中」，
+       如果点击的正好是当前预览项，应当把它移出多选（切换）。
+       另外第一次 Ctrl+点击时，要把当前预览项自动补进多选集，
+       否则多选集里永远只有刚点的那一个，用户会以为「只选到一个」。 */
+    if (e.ctrlKey || e.metaKey) {
+      e.preventDefault();
+      const cur = imageLibrary[galleryPreviewIndex];
+      const target = imageLibrary[index];
+      if (!target) return;
+
+      const tgtIsVideo = !!(window.VideoMode && window.VideoMode.isVideoItem(target));
+      const sel = _multiSelect.library;
+
+      /* 多选集为空 → 先把当前预览项加进去（它就是「起点」） */
+      if (sel.size === 0 && cur && galleryPreviewIndex !== index) {
+        sel.add(galleryPreviewIndex);
+      }
+
+      /* 类型一致性检查：不允许图文混选 */
+      const firstIdx = sel.size > 0 ? [...sel].sort((a, b) => a - b)[0] : -1;
+      const selIsVideo = firstIdx >= 0
+        ? !!(window.VideoMode && window.VideoMode.isVideoItem(imageLibrary[firstIdx]))
+        : tgtIsVideo;
+      if (firstIdx >= 0 && tgtIsVideo !== selIsVideo) {
+        appendSystemMsg('⚠️ 不能同时多选图像和视频，请分开选择');
+        renderMultiSelectState();
+        return;
+      }
+
+      /* ★ 关键修复：Ctrl 点击也要把「刚点的这项」设成预览项
+         ------------------------------------------------------------
+         左上预览窗那排按钮（对比 / 下载 / 图生图 / 编辑）的启用状态
+         统一在 refreshGalleryPreview() 里设置，而这个函数只在
+         selectImage() 时被调用。
+         早先 Ctrl 分支直接 return，没走 selectImage，
+         于是「先按住 Ctrl 再点」时按钮一直是灰的 —— 不符合操作习惯。
+         这里补上：把点击项设为预览项并刷新预览/按钮。 */
+      galleryPreviewIndex = index;
+      refreshGalleryPreview();
+      updateGalleryHighlight();
+
+      toggleMultiSelect('library', index);
+      return;
+    }
 
   selectImage(index);
 });
 
     div.addEventListener('dblclick', function(e) {
       if (e.target.classList.contains('gallery-item-del')) return;
-      showZoomWindow(item.original);
+      /* ★ 视频要传「条目」而不是裸 URL
+         ------------------------------------------------------------
+         外部导入的视频是 blob: URL，showZoomWindow → openImageViewer
+         只能靠 URL 猜类型，而 blob: 猜不出是视频，会走进图片分支。
+         这里先把条目类型判好再传，避免误判。 */
+      showZoomWindow(item.original, item);
     });
 
     div.addEventListener('contextmenu', function(e) {
@@ -6042,6 +6540,15 @@ function renderGallery() {
     let extraInfo = '';
     if (_refSlots.length > 0) extraInfo += '  🔴' + _refSlots.join(',');
     titleSpan.textContent = '支持拖拽' + extraInfo;
+  }
+
+  /* ★ 重绘后要恢复多选高亮
+     ------------------------------------------------------------
+     renderGallery 是整块重建 DOM（appendChild 全新元素），
+     所有 .multi-selected 类名都会丢掉。
+     但 _multiSelect 里的状态还在，不同步就会让用户误以为多选被取消。 */
+  if (typeof renderMultiSelectState === 'function') {
+    renderMultiSelectState();
   }
 }
 
@@ -6072,6 +6579,36 @@ function addImageToLibrary(thumbnail, preview, original, fileName, fromChat, ext
   }
 
   const sizeTmp = new Image();
+  /* ★ 视频不能用 Image 读尺寸：改读视频元数据
+     ------------------------------------------------
+     图片走 naturalWidth/Height；视频必须用 <video> 的
+     videoWidth/videoHeight，而且缩略图要另抓首帧。
+     这里按文件名判断，命中视频时走专用分支。 */
+  const _isVideoLib = window.VideoMode && window.VideoMode.isVideoName(fileName)
+      || (window.VideoMode && window.VideoMode.isVideoUrl(original));
+  if (_isVideoLib) {
+      item.mediaKind = 'video';
+      if (window.VideoMode) {
+          (async () => {
+              try {
+                  const meta = await window.VideoMode.loadVideoMeta(original);
+                  if (meta) {
+                      item.width = meta.w;
+                      item.height = meta.h;
+                      item.duration = meta.duration;
+                  }
+                  /* 缩略图用首帧（图库缩略图很小，抓 240px 足够） */
+                  const cover = await window.VideoMode.captureFirstFrame(original, { maxWidth: 240 });
+                  if (cover) {
+                      item.thumbnail = cover;
+                  }
+              } catch (e) { /* 读取失败不影响入列 */ }
+              if (window.activeImage && window.activeImage.item === item) updateImageInfoBar();
+              if (galleryPreviewIndex >= 0 && imageLibrary[galleryPreviewIndex] === item) refreshGalleryPreview();
+              renderGallery();
+          })();
+      }
+  } else {
   sizeTmp.onload = () => {
       item.width = sizeTmp.naturalWidth;
       item.height = sizeTmp.naturalHeight;
@@ -6083,6 +6620,7 @@ function addImageToLibrary(thumbnail, preview, original, fileName, fromChat, ext
       }
   };
   sizeTmp.src = original;
+  }
 
   imageLibrary.push(item);
   renderGallery();
@@ -6134,17 +6672,83 @@ document.getElementById("fileInput").addEventListener("change", async e => {
   let lastIndex = -1;
 
   for (const file of files) {
+    /* ★ 视频与图片分开处理
+       ------------------------------------------------------------
+       图片：压缩成 thumbnail / preview 两个尺寸（原来的逻辑）
+       视频：
+         · original 用 blob URL（不转 base64，mp4 太大会撑爆内存）
+         · thumbnail 用首帧抓图（图库格子显示的封面）
+         · preview 留空，预览窗会直接播放 <video>
+         · mediaKind 标记为 video，后续所有渲染据此分流 */
+    const isVideo = file.type.startsWith("video/")
+      || /.(mp4|webm|mkv|mov|m4v|avi)$/i.test(file.name || "");
+
+    if (isVideo) {
+      /* ★ 视频存 IndexedDB，而不是只用 blob URL
+         ------------------------------------------------------------
+         原因：window.open 打开的视频编辑器是新窗口，
+               无法访问本窗口创建的 blob: URL（会被安全策略拦掉）。
+         做法：把 File 存进 IndexedDB，编辑器用 id 取回再自己建 blob URL。
+         File 本身就是 Blob，可以直接存，不需要转 base64。 */
+      const videoId = "vid_" + Date.now() + "_" + Math.random().toString(36).slice(2, 8);
+      const url = URL.createObjectURL(file);
+      const item = {
+        thumbnail: null,
+        preview: null,
+        original: url,
+        base64: null,
+        name: file.name,
+        filename: file.name,
+        slot: null,
+        mediaKind: "video",
+        _lastAction: "uploaded",
+        _blobUrl: true,          // 本地 blob，卸载时要 revoke
+        _videoId: videoId,       // IndexedDB 键，编辑器据此取文件
+      };
+      imageLibrary.push(item);
+      lastIndex = imageLibrary.length - 1;
+
+      /* 存文件本体，供视频编辑器读取 */
+      MASK_DB.put(videoId, file).catch(function (err) {
+        console.warn("[上传] 视频写入 IndexedDB 失败:", err);
+      });
+
+      /* 异步补全：首帧封面 + 尺寸 + 时长 */
+      (async () => {
+        try {
+          if (window.VideoMode) {
+            const meta = await window.VideoMode.loadVideoMeta(url);
+            if (meta) {
+              item.width = meta.w;
+              item.height = meta.h;
+              item.duration = meta.duration;
+            }
+            const cover = await window.VideoMode.captureFirstFrame(url, { maxWidth: 320 });
+            if (cover) item.thumbnail = cover;
+          }
+        } catch (err) {
+          console.warn("[上传] 视频元数据读取失败:", err);
+        }
+        renderGallery();
+        if (galleryPreviewIndex === lastIndex) refreshGalleryPreview();
+      })();
+
+      continue;
+    }
+
+    /* ---- 图片 ---- */
     const original = await readFileAsDataURL(file);
     const thumbnail = await compressImage(file, THUMBNAIL_SIZE);
     const preview = await compressImage(file, PREVIEW_SIZE);
 
-        imageLibrary.push({
+    imageLibrary.push({
       thumbnail: thumbnail || original,
       preview: preview || original,
       original: original,
       base64: preview ? ((preview.split(",")[1]) || null) : null,
       name: file.name,
       slot: null,
+      mediaKind: "image",
       _lastAction: 'uploaded'
     });
 
@@ -9147,15 +9751,40 @@ function refreshSeedDisplay(workflowId) {
   const wfState = seedStates[workflowId];
   const legacy = wfState._legacy || null;
 
+  /* ============================================================
+   * 遍历所有节点，识别「带种子输入」的节点
+   * ------------------------------------------------------------
+   * 之前这里写死了只认 KSampler / KSamplerAdvanced，
+   * 于是「随机噪波」（RandomNoise，字段 noise_seed）被直接跳过，
+   * 它的种子永远不变、控制模式也无效。
+   *
+   * 现在改成通用识别：只要 inputs 里有 seed 或 noise_seed
+   * （且不是连线数组），就当作带种子的节点处理。
+   * 这样 RandomNoise、KSampler(Select)、各类自定义采样器都能覆盖。
+   * ============================================================ */
   for (const key in window._currentWorkflowObj) {
     const node = window._currentWorkflowObj[key];
-    if (!node) continue;
+    if (!node || typeof node !== 'object') continue;
+
     const nodeType = node.class_type || node.type || '';
-    if (nodeType !== 'KSampler' && nodeType !== 'KSamplerAdvanced') continue;
+    const ins = (node.inputs && typeof node.inputs === 'object') ? node.inputs : null;
 
-    const isAdvanced = nodeType === 'KSamplerAdvanced';
-    const seedKey = isAdvanced ? 'noise_seed' : 'seed';
+    /* ---- 找出该节点的种子字段名 ---- */
+    let seedKey = null;
+    if (ins) {
+      if (ins.seed !== undefined && !Array.isArray(ins.seed)) seedKey = 'seed';
+      else if (ins.noise_seed !== undefined && !Array.isArray(ins.noise_seed)) seedKey = 'noise_seed';
+    }
+    /* inputs 里没有但 widgets_values 里有时，尝试从 widgets 推断 */
+    if (!seedKey && Array.isArray(node.widgets_values)) {
+      const wv = node.widgets_values;
+      for (let i = 0; i < wv.length - 1; i++) {
+        if (wv[i] === 'seed' || wv[i] === 'noise_seed') { seedKey = wv[i]; break; }
+      }
+    }
+    if (!seedKey) continue;
 
+    /* ---- 状态初始化：优先用已有记录，没有才建 ---- */
     if (!wfState.nodes[key]) {
       wfState.nodes[key] = {
         currentSeed: legacy?.currentSeed || 0,
@@ -9165,27 +9794,27 @@ function refreshSeedDisplay(workflowId) {
     const state = wfState.nodes[key];
     const mode = state.controlMode || 'randomize';
 
+    /* ---- 读当前种子：inputs 优先，其次 widgets_values ---- */
     let currentSeed = null;
 
-    if (node.inputs && node.inputs[seedKey] !== undefined) {
-      currentSeed = node.inputs[seedKey];
+    if (ins && ins[seedKey] !== undefined) {
+      currentSeed = ins[seedKey];
       if (Array.isArray(currentSeed)) currentSeed = currentSeed[0];
     }
 
-    if (currentSeed === null && isAdvanced && Array.isArray(node.widgets_values)) {
+    if (currentSeed === null && Array.isArray(node.widgets_values)) {
       const wv = node.widgets_values;
+      /* 成对结构：["noise_seed", 123, ...] */
       for (let i = 0; i < wv.length - 1; i++) {
-        if (wv[i] === 'noise_seed') { currentSeed = wv[i + 1]; break; }
-      }
-      if (currentSeed === null) {
-        for (let i = 0; i < wv.length; i++) {
-          if (typeof wv[i] === 'number' && wv[i] > 1000) { currentSeed = wv[i]; break; }
+        if (wv[i] === seedKey || wv[i] === 'seed' || wv[i] === 'noise_seed') {
+          currentSeed = wv[i + 1];
+          break;
         }
       }
-    }
-
-    if (currentSeed === null && !isAdvanced && node.widgets_values && node.widgets_values.length > 0) {
-      currentSeed = node.widgets_values[0];
+      /* 纯值结构：第一个数字通常是 seed */
+      if (currentSeed === null && wv.length > 0 && typeof wv[0] === 'number') {
+        currentSeed = wv[0];
+      }
     }
 
     if (currentSeed === null || currentSeed === undefined) continue;
@@ -9195,70 +9824,54 @@ function refreshSeedDisplay(workflowId) {
       state.currentSeed = currentSeed;
     }
 
+    /* ---- 按模式算新种子 ---- */
     let newSeed = currentSeed;
     switch (mode) {
       case 'randomize':
+        /* ComfyUI 的种子上限是 2^64-1，这里取 10^15 已足够随机，
+           且不会超出安全整数范围（避免 JSON 精度丢失）。 */
         newSeed = Math.floor(Math.random() * 1000000000000000);
         break;
       case 'increment':
         newSeed = (state.currentSeed || currentSeed) + 1;
         break;
       case 'decrement':
-        newSeed = (state.currentSeed || currentSeed) - 1;
+        newSeed = Math.max(0, (state.currentSeed || currentSeed) - 1);
         break;
       case 'fixed':
       default:
-        newSeed = state.currentSeed || currentSeed;
+        newSeed = currentSeed;
         break;
     }
 
-    state.currentSeed = newSeed;
-    state.controlMode = mode;
-
-    if (node.inputs && node.inputs[seedKey] !== undefined) {
-      if (Array.isArray(node.inputs[seedKey])) {
-        node.inputs[seedKey][0] = newSeed;
-      } else {
-        node.inputs[seedKey] = newSeed;
-      }
-    }
+    /* ---- 写回 inputs 与 widgets_values ---- */
+    if (ins) ins[seedKey] = newSeed;
 
     if (Array.isArray(node.widgets_values)) {
-      if (isAdvanced) {
-        const wv = node.widgets_values;
-        let found = false;
-        for (let i = 0; i < wv.length - 1; i++) {
-          if (wv[i] === 'noise_seed') { wv[i + 1] = newSeed; found = true; break; }
+      const wv = node.widgets_values;
+      let done = false;
+      for (let i = 0; i < wv.length - 1; i++) {
+        if (wv[i] === seedKey || wv[i] === 'seed' || wv[i] === 'noise_seed') {
+          wv[i + 1] = newSeed;
+          done = true;
+          break;
         }
-        if (!found) {
-          for (let i = 0; i < wv.length; i++) {
-            if (typeof wv[i] === 'number' && wv[i] > 1000) { wv[i] = newSeed; break; }
-          }
-        }
-      } else if (node.widgets_values.length > 0) {
-        node.widgets_values[0] = newSeed;
       }
+      if (!done && wv.length > 0 && typeof wv[0] === 'number') wv[0] = newSeed;
     }
 
-    setControlMode(key, mode, workflowId);
-    setSeedValue(key, seedKey, newSeed, workflowId);
-
-    if (isAdvanced) {
-      document.querySelectorAll(
-        '.node-params-panel .param-input[data-node-id="' + key + '"][data-param-key="seed"]'
-      ).forEach(el => { el.value = newSeed; });
-    }
+    state.currentSeed = newSeed;
+    /* ★ 同步到参数面板的输入框
+       ------------------------------------------------------------
+       之前这里只改了数据（inputs / widgets_values / state），
+       面板上的数字却没刷新 —— 表现就是「种子看不到变化」。
+       选择器与 setSeedValue / setControlMode 保持一致。 */
+    document.querySelectorAll(
+      '.node-params-panel .param-input[data-node-id="' + key + '"][data-param-key="' + seedKey + '"]'
+    ).forEach(el => {
+      if (document.activeElement !== el) el.value = String(newSeed);
+    });
   }
-
-  delete wfState._legacy;
-
-  if (currentWorkflowId) {
-    _runtimeWorkflowCache[currentWorkflowId] = JSON.parse(JSON.stringify(window._currentWorkflowObj));
-  }
-
-  persistRuntimeParams();
-  const jb = document.getElementById('jsonBox');
-  if (jb) jb.value = JSON.stringify(window._currentWorkflowObj, null, 2);
 }
 
 function updateNodeParam(nodeId, paramKey, newValue, source, index) {
@@ -11288,6 +11901,9 @@ const currentItem = (galleryPreviewIndex >= 0 && imageLibrary[galleryPreviewInde
 async function submitWorkflowOnly(workflowJson, prompt, imageName, skipImageInjection = false) {
     const workflow = await buildMainPageFinalWorkflow(workflowJson, prompt, imageName, skipImageInjection);
     if (!workflow) return null;
+    /* ★ 记下节点标题，运行时用来说明「正在运行 xxx 节点」 */
+    resetNodeTracking();
+    captureNodeTitles(workflow);
     
     try {
         const resp = await fetch(COMFYUI_BASE + '/prompt', {
@@ -12802,7 +13418,7 @@ async function generateSingleWithProgress(prompt, workflowJson, imageData, silen
         if (window._stopBatchFlag) { cleanupAndResolve(null); return; }
 
         // ★ 提交阶段：从提交成功到第一个 progress 之间，界面完全静止，最容易误判卡死
-        if (!silent) showPreprocessing('工作流正在预处理模型或图片');
+        if (!silent) showPreprocessing('正在准备任务');
 
         const promptId = await submitWorkflowOnly(workflowJson, prompt, imageName, skipImageInjection);
         if (!promptId) { cleanupAndResolve(null); return; }
@@ -12813,14 +13429,22 @@ async function generateSingleWithProgress(prompt, workflowJson, imageData, silen
         }
 
         let pollAttempts = 0;
-        const MAX_ATTEMPTS = 120;
+        /* ★ 超时时间（毫秒）
+           ------------------------------------------------------------
+           原来是 MAX_ATTEMPTS = 120，每 1 秒轮询一次 → 只有 2 分钟。
+           但视频生成（MiniMax H3 等）实测要 270 秒以上，
+           2 分钟就超时放弃，ComfyUI 那边其实还在正常跑，
+           前端却提前 resolve(null) → 显示「执行失败」。
+           现在改成按时间判断，默认 60 分钟，足够慢模型/长视频。 */
+        const POLL_TIMEOUT_MS = 60 * 60 * 1000;   // 60 分钟
+        const MAX_ATTEMPTS = Math.ceil(POLL_TIMEOUT_MS / 1000);
 
         const pollForResult = async () => {
             if (resolved || window._stopBatchFlag) { cleanupAndResolve(null); return; }
 
             pollAttempts++;
             if (pollAttempts > MAX_ATTEMPTS) {
-                if (!silent) appendSystemMsg('⏱️ ComfyUI 任务超时');
+                if (!silent) appendSystemMsg('⏱️ ComfyUI 任务超时（已等待 ' + Math.round(POLL_TIMEOUT_MS / 60000) + ' 分钟），请检查 ComfyUI 是否卡住');
                 
                 cleanupAndResolve(null);
                 return;
@@ -13081,6 +13705,10 @@ async function fetchAllResultsFromHistory(promptId) {
                 results.push({
                     nodeId,
                     imgType: img.type,          // output / temp
+                    /* ★ 视频与图片同构：SaveVideo 的产物也在 images 里，
+                       只是 filename 以 .mp4/.webm 等结尾。
+                       这里标记类型，后续预览 / 图库 / 弹窗据此分流。 */
+                    mediaKind: (window.VideoMode && window.VideoMode.isVideoName(img.filename)) ? 'video' : 'image',
                     imageUrl: COMFYUI_BASE + '/view?filename=' + encodeURIComponent(img.filename)
                         + '&subfolder=' + encodeURIComponent(img.subfolder || '')
                         + '&type=' + img.type,
@@ -13193,6 +13821,8 @@ async function fetchResultFromHistory(promptId) {
                 all.push({
                     nodeId,
                     imgType: img.type,
+                    /* ★ 与 fetchAllResultsFromHistory 保持一致：按扩展名区分图片 / 视频 */
+                    mediaKind: (window.VideoMode && window.VideoMode.isVideoName(img.filename)) ? 'video' : 'image',
                     imageUrl: COMFYUI_BASE + '/view?filename=' + encodeURIComponent(img.filename) + '&subfolder=' + encodeURIComponent(img.subfolder || "") + '&type=' + img.type,
                     filename: img.filename
                 });
@@ -13498,12 +14128,34 @@ async function _runMainActionInner() {
    ★ 取消图库选中：让左上预览窗变空白，大按钮切回 t2i
    ============================================================ */
 function clearGallerySelection() {
-    if (galleryPreviewIndex === -1) return;   // 已经是未选中，不重复处理
+    /* ★ 点空白处 = 全部取消：预览高亮 + 多选高亮都要清掉
+       ------------------------------------------------------------
+       原来只做了两件事：
+         · galleryPreviewIndex = -1
+         · updateGalleryHighlight()   ← 只移除 .active 类
+       但多选状态存在 _multiSelect.library 里，画的是 .multi-selected，
+       两者互不相干，所以视频的多选蓝框会一直留着。
+
+       还有一个更隐蔽的问题：原来的 if (galleryPreviewIndex === -1) return;
+       会在「预览项已经为空、但多选还有内容」时直接跳过清理，
+       导致多选永远清不掉。所以这里不能用它做提前返回。 */
+
+    const hadPreview = (galleryPreviewIndex !== -1);
+    const hadMulti = _multiSelect.library.size > 0 || _multiSelect.snapshot.size > 0;
+
+    if (!hadPreview && !hadMulti) return;   // 真的什么都没选，不做多余刷新
 
     galleryPreviewIndex = -1;
 
-    updateGalleryHighlight();   // 去掉图库高亮
-    refreshGalleryPreview();    // 左上预览窗变空白 + 内部会刷新大按钮
+    /* 清多选（图库 + 快照） */
+    if (hadMulti) {
+        _multiSelect.library.clear();
+        _multiSelect.snapshot.clear();
+        renderMultiSelectState();
+    }
+
+    updateGalleryHighlight();   // 去掉 .active
+    refreshGalleryPreview();    // 预览窗变空白
 }
 
 function refreshGalleryPreview() {
@@ -13519,6 +14171,9 @@ function refreshGalleryPreview() {
         : null;
 
         if (!item) {
+        /* 视频元素也要一起隐藏，避免切换后残留在预览区 */
+        const _gv0 = document.getElementById('galleryPreviewVideo');
+        if (_gv0) { try { _gv0.pause(); } catch (e) {} _gv0.style.display = 'none'; _gv0.removeAttribute('src'); try { _gv0.load(); } catch (e) {} }
         img.style.display = 'none';
         img.removeAttribute('src');
         placeholder.style.display = 'block';
@@ -13532,8 +14187,63 @@ function refreshGalleryPreview() {
         return;
     }
 
+    /* ★ 视频：用 <video> 播放，与 <img> 互斥显示
+       ------------------------------------------------------------
+       图库条目本身仍只显示首帧封面（静态），
+       只有这个预览窗才真正播放视频，与中央预览窗行为一致。
+       预览态不带 controls，需要音量/进度条时点开大图弹窗。 */
+    const _gvArea = document.getElementById('galleryPreviewArea');
+    let _gvVideo = document.getElementById('galleryPreviewVideo');
+    const _gvIsVideo = window.VideoMode && window.VideoMode.isVideoItem(item);
+
+    const _hideGvVideo = function () {
+        if (!_gvVideo) return;
+        try { _gvVideo.pause(); } catch (e) {}
+        _gvVideo.style.display = 'none';
+        _gvVideo.removeAttribute('src');
+        try { _gvVideo.load(); } catch (e) {}
+    };
+
+    if (_gvIsVideo && _gvArea) {
+        img.style.display = 'none';
+        img.removeAttribute('src');
+        placeholder.style.display = 'none';
+
+        if (!_gvVideo) {
+            _gvVideo = document.createElement('video');
+            _gvVideo.id = 'galleryPreviewVideo';
+            _gvVideo.className = 'gallery-preview-video';
+            _gvVideo.muted = true;
+            _gvVideo.defaultMuted = true;
+            _gvVideo.loop = true;
+            _gvVideo.autoplay = true;
+            _gvVideo.playsInline = true;
+            _gvVideo.setAttribute('playsinline', '');
+            _gvVideo.setAttribute('webkit-playsinline', '');
+            _gvVideo.draggable = false;
+            /* 点击视频 → 打开大图弹窗（带完整控制条） */
+            _gvVideo.addEventListener('click', function (e) {
+                e.stopPropagation();
+                const cur = (galleryPreviewIndex >= 0 && imageLibrary[galleryPreviewIndex]) ? imageLibrary[galleryPreviewIndex] : null;
+                if (cur) showZoomWindow(cur.original, cur);
+            });
+            _gvArea.appendChild(_gvVideo);
+        }
+
+        const _gvSrc = item.original || item.preview;
+        if (_gvVideo.getAttribute('src') !== _gvSrc) {
+            _gvVideo.src = _gvSrc;
+            const _p = _gvVideo.play();
+            if (_p && typeof _p.catch === 'function') _p.catch(function () {});
+        }
+        _gvVideo.style.display = 'block';
+    } else {
+        /* 图片分支：先把可能还在播的视频停掉 */
+        _hideGvVideo();
     img.src = item.preview || item.original;
     img.style.display = 'block';
+    }
+    placeholder.style.display = 'none';
     placeholder.style.display = 'none';
     if (img2imgBtn) img2imgBtn.disabled = false;
     if (editBtn) editBtn.disabled = false;
@@ -13545,22 +14255,81 @@ function refreshGalleryPreview() {
         if (sizeEl) {
         const RULER_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0; opacity:0.85;"><path d="M21.3 15.3a2.4 2.4 0 0 1 0 3.4l-2.6 2.6a2.4 2.4 0 0 1-3.4 0L2.7 8.7a2.41 2.41 0 0 1 0-3.4l2.6-2.6a2.41 2.41 0 0 1 3.4 0Z"/><path d="m14.5 12.5 2-2"/><path d="m11.5 9.5 2-2"/><path d="m8.5 6.5 2-2"/><path d="m17.5 15.5 2-2"/></svg>';
 
+        /* 时长图标：时钟（Lucide clock） */
+        const DURATION_ICON = '<svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:block;"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>';
+
         sizeEl.style.display = 'inline-flex';
         sizeEl.style.alignItems = 'center';
         sizeEl.style.gap = '4px';
 
         const label = document.createElement('span');
 
-        const setText = (t) => {
+        /*
+         * 设置尺寸文本。第 2 个参数是时长（可选）——
+         * 传了就在尺寸后面加一个时钟图标 + 时长，间距更宽松。
+         */
+        const setText = (t, durationText) => {
             sizeEl.innerHTML = RULER_SVG;
             label.textContent = t;
             sizeEl.appendChild(label);
+        
+            if (durationText) {
+                /* 时长分隔：稍宽的间距 + 时钟图标 */
+                const sep = document.createElement('span');
+                sep.className = 'gallery-preview-dur-sep';
+                sep.innerHTML = DURATION_ICON;
+                sizeEl.appendChild(sep);
+        
+                const durEl = document.createElement('span');
+                durEl.className = 'gallery-preview-dur';
+                durEl.textContent = durationText;
+                sizeEl.appendChild(durEl);
+            }
         };
 
-        if (item.width && item.height) {
-            setText(item.width + ' × ' + item.height);
+            if (item.width && item.height) {
+                const _isVidG = window.VideoMode && window.VideoMode.isVideoItem(item);
+                let _durText = '';   // 时长文本，空串表示不显示
+            
+                if (_isVidG) {
+                    _durText = item.duration
+                        ? window.VideoMode.formatDuration(item.duration)
+                        : '';
+                    if (!_durText) {
+                        /* 时长未知：异步补读后刷新 */
+                        (async () => {
+                            try {
+                                const _mG = await window.VideoMode.loadVideoMeta(item.original);
+                                if (!_mG) return;
+                                item.duration = _mG.duration;
+                                if (galleryPreviewIndex >= 0 && imageLibrary[galleryPreviewIndex] === item) {
+                                    const _dG = window.VideoMode.formatDuration(_mG.duration);
+                                    if (_dG) setText(item.width + ' × ' + item.height, _dG);
+                                }
+                            } catch (e) { }
+                        })();
+                    }
+                }
+            
+                setText(item.width + ' × ' + item.height, _durText);
         } else {
             setText('加载中...');
+            /* ★ 视频尺寸要用 <video> 读 */
+            if (window.VideoMode && window.VideoMode.isVideoItem(item)) {
+                (async () => {
+                    try {
+                        const meta = await window.VideoMode.loadVideoMeta(item.original);
+                        if (!meta || !meta.w) { setText('尺寸未知'); return; }
+                        item.width = meta.w;
+                        item.height = meta.h;
+                        item.duration = meta.duration;
+                        if (galleryPreviewIndex >= 0 && imageLibrary[galleryPreviewIndex] === item) {
+                            const dur = window.VideoMode.formatDuration(meta.duration);
+                            setText(meta.w + ' × ' + meta.h, dur || '');
+                        }
+                    } catch (err) { setText('尺寸未知'); }
+                })();
+            } else {
             const tmp = new Image();
             tmp.onload = () => {
                 item.width = tmp.naturalWidth;
@@ -13569,12 +14338,9 @@ function refreshGalleryPreview() {
                     setText(tmp.naturalWidth + ' × ' + tmp.naturalHeight);
                 }
             };
-            tmp.onerror = () => {
-                if (galleryPreviewIndex >= 0 && imageLibrary[galleryPreviewIndex] === item) {
-                    setText('尺寸未知');
-                }
-            };
+            tmp.onerror = () => { setText('尺寸未知'); };
             tmp.src = item.original;
+            }
         }
     }
  }
@@ -13737,6 +14503,32 @@ function editGalleryPreviewImage() {
         return;
     }
 
+    /* ★ 视频走专用编辑器
+       ------------------------------------------------------------
+       图像编辑器基于像素画布 + 遮罩，直接处理 mp4 没有意义。
+       视频统一走 video-editor.html（截取 / 拼接 / 变速 / 色彩 / 音频）。
+
+       多选的处理：
+         之前要额外弹一个「拼接编辑」按钮，那个面板已删除。
+         现在直接判断多选状态：
+           · 多选了 2+ 个视频 → 把这些视频全部送进编辑器，自动按拼接处理
+           · 只选了当前这一个 → 单视频编辑
+       这样按钮只有一个，「编辑」的字面意思就够用。 */
+    if (window.VideoMode && window.VideoMode.isVideoItem(item)) {
+        const sel = getMultiSelectKind();
+        if (sel.kind === 'video' && sel.items.length >= 2) {
+            /* 多选视频 → 拼接。顺序按图库中的先后排列，符合直觉。 */
+            const ordered = sel.items.slice().sort(function (a, b) {
+                return imageLibrary.indexOf(a) - imageLibrary.indexOf(b);
+            });
+            appendSystemMsg('🎬 检测到多选，将拼接 ' + ordered.length + ' 个视频');
+            openVideoEditorForSelection(ordered);
+            return;
+        }
+        openVideoEditorForSelection([item]);
+        return;
+    }
+
     openImageEditorForItem(item);
 }
 
@@ -13863,7 +14655,7 @@ async function runWorkflowSilently(workflowObj, prompt) {
                 if (window._stopBatchFlag) { cleanupAndResolve(null); return; }
 
         // ★ 串联流程每步都可能重新加载模型，同样需要空白期提示
-        showPreprocessing('工作流正在预处理模型或图片');
+        showPreprocessing('正在准备任务');
 
         const promptId = await submitWorkflowOnly(workflowJson, prompt, null, true);
         if (!promptId) { cleanupAndResolve(null); return; }
@@ -13871,7 +14663,7 @@ async function runWorkflowSilently(workflowObj, prompt) {
         appendSystemMsg('  ⏳ 提交成功 (ID: ' + promptId.slice(0, 8) + '...)');
 
         let pollAttempts = 0;
-        const MAX_ATTEMPTS = 600;
+        const MAX_ATTEMPTS = 3600;   // 60 分钟（视频任务可能跑 4 分钟以上）
 
         const pollForResult = async () => {
             if (resolved) return;
@@ -15060,8 +15852,10 @@ function createSmoothScaler(getTransform, setTransform, applyFn, speed = 0.22) {
   };
 }
 
-function showZoomWindow(src) {
-    openImageViewer(src);
+function showZoomWindow(src, item) {
+  /* item 可选：传了就优先用它的 mediaKind 判断类型，
+     因为 blob: 地址本身看不出是图片还是视频。 */
+  openImageViewer(src, item);
 }
 
 function applyZoomTransform() {
@@ -16219,6 +17013,93 @@ async function openImageEditorForItem(item) {
     }
 }
 
+/* ============================================================
+ * ★ 视频编辑器结果轮询
+ * ------------------------------------------------------------
+ * 编辑器把处理结果写进 IndexedDB 的 video_editor_result 键，
+ * 这里每 600ms 看一眼，读到就清理并加进图库。
+ * 与遮罩编辑器共用 MaskEditorDB，只是键名不同。
+ * ============================================================ */
+let _videoEditorPollingTimer = null;
+
+function _startVideoEditorPolling() {
+  if (_videoEditorPollingTimer) {
+    clearInterval(_videoEditorPollingTimer);
+    _videoEditorPollingTimer = null;
+  }
+
+  let attempts = 0;
+  const MAX_ATTEMPTS = 1200;   // 约 12 分钟
+
+  _videoEditorPollingTimer = setInterval(function () {
+    attempts++;
+    if (attempts > MAX_ATTEMPTS) {
+      clearInterval(_videoEditorPollingTimer);
+      _videoEditorPollingTimer = null;
+      return;
+    }
+    try {
+      MASK_DB.get('video_editor_result').then(function (result) {
+        if (!result) return;
+        clearInterval(_videoEditorPollingTimer);
+        _videoEditorPollingTimer = null;
+        MASK_DB.delete('video_editor_result').catch(function () {});
+        try {
+          const payload = JSON.parse(result);
+          _handleVideoEditorResult(payload);
+        } catch (e) {
+          console.warn('解析视频编辑器结果失败:', e);
+        }
+      }).catch(function () {});
+    } catch (e) { }
+  }, 600);
+}
+
+/** 把编辑器送来的视频加进图库 */
+function _handleVideoEditorResult(payload) {
+  if (!payload || !payload.url) return;
+
+  const item = {
+    thumbnail: null,
+    preview: null,
+    original: payload.url,
+    base64: null,
+    name: payload.name || '编辑视频.mp4',
+    filename: payload.name || '编辑视频.mp4',
+    slot: null,
+    mediaKind: 'video',
+    duration: payload.duration || 0,
+    _lastAction: 'edited',
+    _fromEditor: true,
+  };
+
+  imageLibrary.push(item);
+  const idx = imageLibrary.length - 1;
+
+  /* 异步补缩略图 */
+  (async function () {
+    try {
+      if (window.VideoMode) {
+        const meta = await window.VideoMode.loadVideoMeta(payload.url);
+        if (meta) {
+          item.width = meta.w;
+          item.height = meta.h;
+          if (!item.duration) item.duration = meta.duration;
+        }
+        const cover = await window.VideoMode.captureFirstFrame(payload.url, { maxWidth: 320 });
+        if (cover) item.thumbnail = cover;
+      }
+    } catch (e) { }
+    renderGallery();
+  })();
+
+  renderGallery();
+  galleryPreviewIndex = idx;
+  selectImage(idx);
+
+  appendSystemMsg('🎬 视频编辑器已保存到图库：' + (item.name || ''));
+}
+
 function _startMaskPolling() {
     if (_maskPollingTimer) {
         clearInterval(_maskPollingTimer);
@@ -16784,6 +17665,14 @@ window.onload = ()=>{
   loadProMode();
   loadMoodMode();
   applyVramModeUI();   // ★ 恢复显存模式按钮文案与说明
+  
+  /* ★ 首次渲染图库。
+     ------------------------------------------------------------
+     之前 window.onload 里【没有】调用 renderGallery()，
+     图库区在页面加载时是空的 —— 连「暂无内容」提示都不会出现，
+     只有添加/删除图片触发重渲染后才显示。
+     放在这里补一次，保证首屏就有正确状态。 */
+  renderGallery();
 
 (function syncTopNavHeight() {
     const nav = document.querySelector('.main-panel .top-nav');
@@ -16927,7 +17816,7 @@ const statsBtn = document.getElementById('statsBtn');
     galleryPreviewImg.addEventListener('click', function() {
       const item = (galleryPreviewIndex >= 0 && imageLibrary[galleryPreviewIndex])
           ? imageLibrary[galleryPreviewIndex] : null;
-      if (item) showZoomWindow(item.original);
+      if (item) showZoomWindow(item.original, item);
     });
   }
 
@@ -17360,6 +18249,8 @@ async function addSnapshot(payload) {
         width: payload.width || null,
         height: payload.height || null,
         elapsed: payload.elapsed || null,      // ★ 生成耗时（秒，字符串或数字）
+        /* ★ 媒体类型：视频快照在预览窗/快照区/弹窗里走不同渲染路径 */
+        mediaKind: payload.mediaKind || ((window.VideoMode && window.VideoMode.isVideoName(payload.filename || payload.original)) ? 'video' : 'image'),
         createdAt: Date.now()
     };
 
@@ -17413,6 +18304,7 @@ function importBatchResultsToSnapshots(results) {
             inputImage: null,
             width: r.width || null,
             height: r.height || null,
+            mediaKind: r.mediaKind || ((window.VideoMode && window.VideoMode.isVideoName(r.filename)) ? 'video' : 'image'),
             createdAt: Date.now()
         };
 
@@ -17561,8 +18453,41 @@ img.alt = item.filename;
 img.draggable = false;
 div.appendChild(img);
 
-// ★ 优先用现成的 base64（零开销），没有才异步转
-if (item.base64) {
+/* ★ 视频快照：用首帧做封面
+   ------------------------------------------------------------
+   <img> 无法显示 mp4，所以从视频抓第一帧生成缩略图。
+   抓帧结果缓存在 item._cover 上，避免每次重渲染都重新解码。
+   抓帧失败时退化为占位，不影响点击播放。 */
+const _isVideoSnap = window.VideoMode && window.VideoMode.isVideoItem(item);
+if (_isVideoSnap) {
+    div.classList.add('snap-item-video');
+    if (item._cover) {
+        img.src = item._cover;
+    } else {
+        img.style.background = 'rgba(0,0,0,0.45)';
+        (async () => {
+            try {
+                const cover = await window.VideoMode.captureFirstFrame(item.original, { maxWidth: 320 });
+                if (cover) {
+                    item._cover = cover;
+                    img.style.background = '';
+                    img.src = cover;
+                } else {
+                    img.remove();
+                    const ph = document.createElement('div');
+                    ph.textContent = '\uD83C\uDFAC';
+                    ph.style.cssText = 'position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:22px;pointer-events:none;';
+                    div.insertBefore(ph, div.firstChild);
+                }
+            } catch (err) { /* 忽略，保持占位 */ }
+        })();
+    }
+    /* 角落加播放标记，便于与图片区分 */
+    const badge = document.createElement('div');
+    badge.textContent = '\u25B6';
+    badge.style.cssText = 'position:absolute;left:4px;bottom:4px;width:16px;height:16px;display:flex;align-items:center;justify-content:center;border-radius:50%;background:rgba(0,0,0,0.6);color:#fff;font-size:9px;line-height:1;pointer-events:none;z-index:2;';
+    div.appendChild(badge);
+} else if (item.base64) {
     img.src = 'data:image/jpeg;base64,' + item.base64;
 } else {
     (async () => {
@@ -17583,9 +18508,17 @@ if (item.base64) {
         div.addEventListener('click', (e) => {
             if (e.target.classList.contains('snap-del')) return;
 
-            if ((e.ctrlKey || e.metaKey) && window.activeImage && window.activeImage.item) {
+            /* ★ 与图库统一：Alt 对比、Ctrl 多选
+               ------------------------------------------------------------
+               原来这里是 Ctrl+点击 触发对比，
+               但 Ctrl 已改为多选（批处理 / 视频拼接的输入），
+               对比功能统一挪到 Alt。 */
+            const _snapIsVideo = !!(window.VideoMode && window.VideoMode.isVideoItem(item));
+
+            if (e.altKey && window.activeImage && window.activeImage.item) {
                 e.preventDefault();
                 if (window.activeImage.item === item) return;
+                _clearMultiSelect('snapshot');
                 showCompareWindow(
                     window.activeImage.item.original,
                     item.original,
@@ -17594,6 +18527,41 @@ if (item.base64) {
                 );
                 return;
             }
+
+                if ((e.ctrlKey || e.metaKey) && window.activeImage && window.activeImage.item) {
+                    e.preventDefault();
+                    /* 与图库一致：多选集为空时先把「当前选中项」补进去，
+                       否则永远只有刚点的那一个，用户会以为没选上第二个。 */
+                    const items = window.snapshotHistory || [];
+                    const curItem = window.activeImage.item;
+                    const curIdx = items.findIndex(s => s.id === curItem.id);
+                    const tgtIdx = items.findIndex(s => s.id === item.id);
+                    if (tgtIdx < 0) return;
+
+                    const sel = _multiSelect.snapshot;
+                    /* 首次多选：把当前项作为起点加入 */
+                    if (sel.size === 0 && curIdx >= 0 && curIdx !== tgtIdx) {
+                        sel.add(curIdx);
+                    }
+
+                    /* 类型一致性：不允许图文混选 */
+                    const firstIdx = sel.size > 0 ? [...sel][0] : -1;
+                    const firstIsVideo = firstIdx >= 0
+                        ? !!(window.VideoMode && window.VideoMode.isVideoItem(items[firstIdx]))
+                        : _snapIsVideo;
+                    if (firstIdx >= 0 && _snapIsVideo !== firstIsVideo) {
+                        appendSystemMsg('⚠️ 不能同时多选图像和视频，请分开选择');
+                        renderMultiSelectState();
+                        return;
+                    }
+
+                    /* ★ 与图库一致：Ctrl 点击也要把点击项设为当前选中项，
+                       否则右侧动作按钮（对比 / 下载 / 编辑等）仍保持灰显。 */
+                    setActiveImage('snapshot', item);
+
+                    toggleMultiSelect('snapshot', tgtIdx);
+                    return;
+                }
 
             setActiveImage('snapshot', item);
         });
@@ -17664,14 +18632,73 @@ function updateMainPreview() {
     const placeholder = document.getElementById('imagePreviewPlaceholder');
     if (!img || !placeholder) return;
 
+    /* ★ 视频预览元素（与 img 互斥显示）
+       ------------------------------------------------------------
+       视频用 <video> 播放，图片用原 <img>，两者共用同一个舞台容器，
+       所以布局、object-fit、尺寸限制完全一致，不需要单独窗口。
+       预览态不带 controls（与 ComfyUI 的 SaveVideo 节点预览一致），
+       需要音量/进度条时点开大图弹窗。 */
+    const stage = document.getElementById('mainPreviewStage');
+    let videoEl = document.getElementById('mainPreviewVideo');
+
+    const hideVideo = function () {
+        if (!videoEl) return;
+        try { videoEl.pause(); } catch (e) { }
+        videoEl.style.display = 'none';
+        videoEl.removeAttribute('src');
+        try { videoEl.load(); } catch (e) { }
+    };
+
     if (!window.activeImage || !window.activeImage.item) {
         img.style.display = 'none';
         img.removeAttribute('src');
+        hideVideo();
         placeholder.style.display = 'block';
         return;
     }
 
         const item = window.activeImage.item;
+
+    /* ★ 视频分支：优先于图片处理 */
+    const _isVideo = window.VideoMode && window.VideoMode.isVideoItem(item);
+    if (_isVideo && stage) {
+        img.style.display = 'none';
+        img.removeAttribute('src');
+        placeholder.style.display = 'none';
+
+        if (!videoEl) {
+            videoEl = document.createElement('video');
+            videoEl.id = 'mainPreviewVideo';
+            videoEl.className = 'image-preview-img';   // 复用同一套尺寸规则
+            videoEl.muted = true;
+            videoEl.defaultMuted = true;
+            videoEl.loop = true;
+            videoEl.autoplay = true;
+            videoEl.playsInline = true;
+            videoEl.setAttribute('playsinline', '');
+            videoEl.setAttribute('webkit-playsinline', '');
+            videoEl.draggable = false;
+            videoEl.addEventListener('click', function (e) {
+                e.stopPropagation();
+                const cur = window.activeImage && window.activeImage.item;
+                if (cur) showZoomWindow(cur.original, cur);
+            });
+            stage.appendChild(videoEl);
+        }
+
+        const src = item.original || item.preview;
+        if (videoEl.getAttribute('src') !== src) {
+            videoEl.src = src;
+            const p = videoEl.play();
+            if (p && typeof p.catch === 'function') p.catch(function () { });
+        }
+        videoEl.style.display = 'block';
+        return;
+    }
+
+    /* 图片分支：有视频在播就先停掉 */
+    hideVideo();
+
 img.style.display = 'block';
 placeholder.style.display = 'none';
 
@@ -17719,7 +18746,7 @@ if (item.base64) {
 
     img.onclick = function(e) {
         e.stopPropagation();
-        showZoomWindow(item.original);
+        showZoomWindow(item.original, item);
     };
 }
 
@@ -17744,10 +18771,51 @@ function updateImageInfoBar() {
     const item = window.activeImage.item;
 
     if (item.width && item.height) {
-        setBadgeSize(item.width + ' × ' + item.height);
+        /* 视频：尺寸 + 时长 */
+        const _isVid = window.VideoMode && window.VideoMode.isVideoItem(item);
+        let _badge = item.width + ' × ' + item.height;
+        if (_isVid) {
+            const _dur = item.duration
+                ? window.VideoMode.formatDuration(item.duration)
+                : '';
+            if (_dur) {
+                _badge += '  ·  ' + _dur;
+            } else {
+                /* 时长还不知道，异步补读 */
+                (async () => {
+                    try {
+                        const _m = await window.VideoMode.loadVideoMeta(item.original);
+                        if (!_m) return;
+                        item.duration = _m.duration;
+                        if (window.activeImage && window.activeImage.item === item) {
+                            const _d2 = window.VideoMode.formatDuration(_m.duration);
+                            if (_d2) setBadgeSize(item.width + ' × ' + item.height + '  ·  ' + _d2);
+                        }
+                    } catch (e) { }
+                })();
+            }
+        }
+        setBadgeSize(_badge);
     } else {
         setBadgeSize('加载中...');
 
+        /* ★ 视频尺寸要用 <video> 读，Image 对 mp4 无效 */
+        const _isVideoInfo = window.VideoMode && window.VideoMode.isVideoItem(item);
+        if (_isVideoInfo) {
+            (async () => {
+                try {
+                    const meta = await window.VideoMode.loadVideoMeta(item.original);
+                    if (!meta || !meta.w) { setBadgeSize('尺寸未知'); return; }
+                    item.width = meta.w;
+                    item.height = meta.h;
+                    item.duration = meta.duration;
+                    if (window.activeImage && window.activeImage.item === item) {
+                        const dur = window.VideoMode.formatDuration(meta.duration);
+                        setBadgeSize(meta.w + ' × ' + meta.h + (dur ? ('  ·  ' + dur) : ''));
+                    }
+                } catch (err) { setBadgeSize('尺寸未知'); }
+            })();
+        } else {
         const tmp = new Image();
         tmp.onload = () => {
             item.width = tmp.naturalWidth;
@@ -17760,6 +18828,7 @@ function updateImageInfoBar() {
             setBadgeSize('尺寸未知');
         };
         tmp.src = item.original;
+        }
     }
 
             if (item.workflowName) {

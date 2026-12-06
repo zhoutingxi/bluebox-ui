@@ -551,7 +551,7 @@ body.theme-light .top-left-brand {
   transition: none;
   /* ★ 合成层提示：缩放平移时让浏览器直接复用纹理，
      不再每帧重绘整张图。大图上对流畅度影响明显。 */
-  will-change: transform;
+  /* will-change: transform 已移除以避免大图合成层截断 */
   backface-visibility: hidden;
 }
 .graph-compare-overlay .compare-image {
@@ -583,7 +583,7 @@ body.theme-light .top-left-brand {
   overflow: hidden;
   pointer-events: none;
   /* ★ 与 container 同步缩放，同样提升为合成层 */
-  will-change: transform;
+  /* will-change: transform 已移除以避免大图合成层截断 */
   backface-visibility: hidden;
 }
 .graph-compare-overlay .compare-image-before { z-index: 1; }
@@ -4066,9 +4066,39 @@ function refreshGraphSeed(nodeId) {
     const state = getGraphNodeSeedState(nodeId);
     const node = nodeById.get(nodeId);
     if (!node) return;
-    const nodeType = node.classType || '';
-    const isAdvanced = nodeType.includes('KSamplerAdvanced');
-    const seedKey = isAdvanced ? 'noise_seed' : 'seed';
+
+    /* ============================================================
+     * 种子字段名不能靠节点类型猜
+     * ------------------------------------------------------------
+     * 之前写的是 isAdvanced ? noise_seed : seed，
+     * 于是「随机噪波」（RandomNoise，只有 noise_seed）被当成 seed，
+     * 写入时找不到字段 → 种子不变 → 控制模式形同虚设。
+     *
+     * 现在直接从节点自身推断：inputs / params 里出现哪个就用哪个。
+     * ============================================================ */
+    const wfNode = workflow[nodeId];
+    let seedKey = null;
+
+    if (wfNode && wfNode.inputs && typeof wfNode.inputs === 'object') {
+        if (wfNode.inputs.seed !== undefined && !Array.isArray(wfNode.inputs.seed)) seedKey = 'seed';
+        else if (wfNode.inputs.noise_seed !== undefined && !Array.isArray(wfNode.inputs.noise_seed)) seedKey = 'noise_seed';
+    }
+
+    if (!seedKey && node.params && Array.isArray(node.params)) {
+        for (const p of node.params) {
+            if (p.key === 'seed' || p.key === 'noise_seed') { seedKey = p.key; break; }
+        }
+    }
+
+    if (!seedKey && Array.isArray(wfNode && wfNode.widgets_values)) {
+        const wv = wfNode.widgets_values;
+        for (let i = 0; i < wv.length - 1; i++) {
+            if (wv[i] === 'seed' || wv[i] === 'noise_seed') { seedKey = wv[i]; break; }
+        }
+    }
+
+    if (!seedKey) return;
+
     const oldSeed = state.currentSeed || 0;
     let newSeed = oldSeed;
     switch (state.controlMode) {
@@ -4076,11 +4106,11 @@ function refreshGraphSeed(nodeId) {
             newSeed = Math.floor(Math.random() * 1000000000000000);
             break;
         case 'increment': newSeed = oldSeed + 1; break;
-        case 'decrement': newSeed = oldSeed - 1; break;
+        case 'decrement': newSeed = Math.max(0, oldSeed - 1); break;
         case 'fixed': default: newSeed = oldSeed; break;
     }
     state.currentSeed = newSeed;
-    setGraphSeedValue(nodeId, seedKey, newSeed, workflow[nodeId]);
+    setGraphSeedValue(nodeId, seedKey, newSeed, wfNode);
     if (node.params) {
         for (const p of node.params) {
             if (p.key === seedKey) p.value = newSeed;
@@ -9658,11 +9688,187 @@ window.deleteGroup = deleteGroup;
 window.renameGroup = renameGroup;
 window.getNodesInGroup = getNodesInGroup;
 
+/* ============================================================
+ *  删除节点时自动「接续」同类型连线
+ * ------------------------------------------------------------
+ * 场景：A --> B --> C，删掉 B。
+ *   原来 A->B 和 B->C 两段都断，C 失去输入，工作流跑不起来。
+ *   现在若 A 上有【类型匹配】的输出，就自动让 A 直连 C。
+ *
+ * 「类型匹配」的判断：
+ *   1. 优先用 comfyData.nodeInfo 里该节点的 output 类型数组
+ *   2. 拿不到定义时，退回「输出索引相同」的宽松匹配（同序号通常同类）
+ *
+ * 只在【恰好一个】上游候选时接续。多个候选无法判断该连哪个，
+ * 一律保持断开 —— 猜错比断开更难排查。
+ * ============================================================ */
+
+/* 取节点定义（兼容带包名前缀的 class_type） */
+function _defOf(classType) {
+    if (!comfyData || !comfyData.nodeInfo) return null;
+    if (comfyData.nodeInfo[classType]) return comfyData.nodeInfo[classType];
+    for (const k in comfyData.nodeInfo) {
+        const short = k.includes('.') ? k.split('.').pop() : k;
+        if (short === classType) return comfyData.nodeInfo[k];
+    }
+    return null;
+}
+
+/* 取某节点第 idx 个输出的类型名（拿不到返回 null） */
+function _outputTypeOf(classType, idx) {
+    const def = _defOf(classType);
+    if (!def) return null;
+    const outs = def.output;
+    if (!Array.isArray(outs)) return null;
+    const t = outs[idx];
+    if (typeof t === 'string') return t;
+    /* 少数定义里 output 项是 ["TYPE"] 或 {type:"TYPE"} 形式 */
+    if (Array.isArray(t) && typeof t[0] === 'string') return t[0];
+    if (t && typeof t === 'object' && typeof t.type === 'string') return t.type;
+    return null;
+}
+
+/* 输入槽位期望的类型名（用于比对） */
+function _inputTypeOf(classType, inputKey) {
+    const def = _defOf(classType);
+    if (!def || !def.input) return null;
+    const req = def.input.required || {};
+    const opt = def.input.optional || {};
+    const spec = req[inputKey] || opt[inputKey];
+    if (!spec) return null;
+    const t = Array.isArray(spec) ? spec[0] : spec;
+    if (typeof t === 'string') return t;
+    if (Array.isArray(t)) return 'COMBO';
+    return null;
+}
+
+/* 两个类型名是否兼容 */
+function _typesCompatible(outT, inT) {
+    if (!outT || !inT) return null;      // 未知，交给调用方决定
+    if (outT === '*' || inT === '*') return true;
+    if (outT === inT) return true;
+    /* 常见别名：IMAGE / IMAGE 变体 */
+    const norm = (s) => String(s).toUpperCase().replace(/[^A-Z0-9]/g, '');
+    return norm(outT) === norm(inT);
+}
+
+/*
+ * 从「上游快照」里挑一个可接续的源。
+ *
+ * ★ 为什么用快照而不是现场扫 workflow：
+ *   调用时被删节点已经从 workflow 移除，
+ *   「谁的输入指向 removeId」永远查不到东西。
+ *   所以必须在删除【之前】把上游列表存下来再传进来。
+ *
+ * @param upstreams  [{ node, slot, classType }]  指向被删节点的上游
+ * @param inKey      下游节点的输入槽名
+ * @param wantIndex  期望的输出索引
+ * @param consumerClassType 下游节点的类型
+ * @returns { fromNode, fromSlot } 或 null
+ */
+function _findReplacementSource(upstreams, inKey, wantIndex, consumerClassType) {
+    if (!upstreams || upstreams.length === 0) return null;
+
+    const wantType = _inputTypeOf(consumerClassType, inKey);
+
+    const candidates = upstreams.map(u => {
+        const outT = _outputTypeOf(u.classType, wantIndex);
+        return {
+            node: u.node,
+            slot: wantIndex,
+            ok: _typesCompatible(outT, wantType),
+            known: outT !== null,
+        };
+    });
+
+    /* 优先：类型明确匹配，且唯一 */
+    const exact = candidates.filter(c => c.ok === true);
+    if (exact.length === 1) return { fromNode: exact[0].node, fromSlot: exact[0].slot };
+    if (exact.length > 1) return null;      // 多个匹配，无法判断
+
+    /* 次优：全部类型未知，且只有一个候选 */
+    const unknown = candidates.filter(c => c.ok === null);
+    if (unknown.length === 1 && unknown.length === candidates.length) {
+        return { fromNode: unknown[0].node, fromSlot: unknown[0].slot };
+    }
+
+    return null;
+}
+
 function deleteNode(nodeId) {
     pushUndo('删除节点');
     markDirty();
-    if (!workflow[nodeId]) return;
+    const victim = workflow[nodeId];
+    if (!victim) return;
+
+    /* ============================================================
+     *  删除前先算清楚两件事
+     * ------------------------------------------------------------
+     *  ① victim 自己的输入 = 它的【上游】（接续候选）
+     *     例：LoadImage(1) → ImageResize(2) → SaveImage(3)
+     *         victim=2 的 inputs.image = ['1', 0]
+     *         → 上游就是 节点1 的输出0
+     *
+     *  ② 谁的输入指向 victim = 【下游】（需要重新接线）
+     *         → 节点3 的 images = ['2', 0]
+     *
+     *  注意别搞反：原来错把「下游」当成上游，于是永远接不上。
+     * ============================================================ */
+    const upstreams = [];
+    if (victim.inputs) {
+        for (const k in victim.inputs) {
+            const v = victim.inputs[k];
+            if (!Array.isArray(v) || v.length < 2) continue;
+            const srcId = String(v[0]);
+            if (srcId === String(nodeId)) continue;          // 自环，跳过
+            if (!workflow[srcId]) continue;                  // 上游已被删
+            const srcNode = workflow[srcId];
+            upstreams.push({
+                node: srcId,
+                slot: typeof v[1] === 'number' ? v[1] : 0,
+                classType: srcNode.class_type || srcNode.type || '',
+                key: k,                                      // victim 上对应的输入名
+            });
+        }
+    }
+
+    const dependents = [];
+    for (const nid in workflow) {
+        if (String(nid) === String(nodeId)) continue;
+        const nd = workflow[nid];
+        if (!nd || !nd.inputs) continue;
+        const ct = nd.class_type || nd.type || '';
+        for (const k in nd.inputs) {
+            const v = nd.inputs[k];
+            if (!Array.isArray(v) || String(v[0]) !== String(nodeId)) continue;
+            dependents.push({
+                node: String(nid),
+                classType: ct,
+                key: k,
+                slot: typeof v[1] === 'number' ? v[1] : 0,
+            });
+        }
+    }
+
+    /* ★ 真正删除 */
     delete workflow[nodeId];
+
+    /* ★ 重新接线 */
+    let bridged = 0;
+    for (const dep of dependents) {
+        const target = workflow[dep.node];
+        if (!target || !target.inputs) continue;
+
+        const repl = _findReplacementSource(upstreams, dep.key, dep.slot, dep.classType);
+        if (repl && repl.fromNode !== dep.node) {
+            target.inputs[dep.key] = [repl.fromNode, repl.fromSlot];
+            bridged++;
+        } else {
+            delete target.inputs[dep.key];
+        }
+    }
+
+    /* 兜底：清理任何残留指向被删节点的引用 */
     for (const nid in workflow) {
         const inp = workflow[nid].inputs;
         if (!inp) continue;
@@ -9670,16 +9876,20 @@ function deleteNode(nodeId) {
             if (Array.isArray(inp[k]) && String(inp[k][0]) === String(nodeId)) delete inp[k];
         }
     }
+
     if (window._bypassedNodes[workflowId]) delete window._bypassedNodes[workflowId][nodeId];
     if (graphSeedStates.nodes[nodeId]) delete graphSeedStates.nodes[nodeId];
     if (String(selectedNodeId) === String(nodeId)) selectedNodeId = null;
-    /* ★ 同步清理多选集合，避免残留已删除的 id */
     selectedNodeIds.delete(String(nodeId));
     if (selectedNodeId === null && selectedNodeIds.size > 0) {
         const rest = Array.from(selectedNodeIds);
         selectedNodeId = rest[rest.length - 1];
     }
-    showToast('🗑️ 已删除节点 ' + nodeId);
+
+    const msg = bridged > 0
+        ? '🗑️ 已删除节点 ' + nodeId + '（自动接续 ' + bridged + ' 条连线）'
+        : '🗑️ 已删除节点 ' + nodeId;
+    showToast(msg);
     buildGraph(workflow);
     render();
 }
