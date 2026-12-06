@@ -1,0 +1,81 @@
+/**
+ * ★ 视频入口桥接：把选中的视频交给 video-editor.html
+ * ------------------------------------------------------------
+ * 为什么用 sessionStorage 传参：
+ *   · 视频 URL 可能很长，不适合塞进 query string
+ *   · 传的是「地址列表 + 名称」，不是视频本体，体积很小
+ *   · 新窗口可以直接读取，无需后端介入
+ *
+ * 图像编辑器走 IndexedDB 是因为要传图片本体（几 MB 的 base64），
+ * 视频这里只传 URL，用 sessionStorage 更轻。
+ */
+const VIDEO_EDITOR_HANDOFF_KEY = 'bluebox_video_editor_input';
+
+/**
+ * 打开视频编辑器。
+ * @param {Array} items 选中的图库/快照条目（必须全是视频）
+ */
+function openVideoEditorForSelection(items) {
+    const list = (items && items.length ? items : getMultiSelectedItems()) || [];
+    if (list.length === 0) {
+        appendSystemMsg('⚠️ 没有选中视频');
+        return;
+    }
+
+    /* 类型校验：混选直接拒绝 */
+    let nv = 0;
+    for (const it of list) {
+        if (window.VideoMode && window.VideoMode.isVideoItem(it)) nv++;
+    }
+    if (nv !== list.length) {
+        appendSystemMsg('⚠️ 不能同时处理图像和视频，请分开选择');
+        return;
+    }
+
+    const payload = {
+        items: list.map(function (it) {
+            return {
+                url: it.original,
+                /* ★ 上传的视频用 blob: URL，新窗口读不到；
+                   这里带上 IndexedDB 键，编辑器据此取回文件本体。 */
+                videoId: it._videoId || null,
+                name: it.filename || it.name || '视频',
+                width: it.width || 0,
+                height: it.height || 0,
+                duration: it.duration || 0,
+            };
+        }),
+        createdAt: Date.now(),
+    };
+
+    try {
+        sessionStorage.setItem(VIDEO_EDITOR_HANDOFF_KEY, JSON.stringify(payload));
+    } catch (e) {
+        appendSystemMsg('❌ 传递数据失败: ' + e.message);
+        return;
+    }
+
+    /* 窗口尺寸与遮罩编辑器保持一致（1536×1024），避免两个编辑器打开后大小不一。 */
+    const w = 1536;
+    const h = 1024;
+    const win = window.open(
+        'video-editor.html',
+        'videoEditor',
+        'width=' + w + ',height=' + h +
+        ',left=' + Math.max(0, (screen.width - w) / 2) +
+        ',top=' + Math.max(0, (screen.height - h) / 2) +
+        ',menubar=no,toolbar=no,location=no,status=no'
+    );
+    if (!win) {
+        appendSystemMsg('⚠️ 弹窗被拦截，请允许弹出窗口后重试');
+        return;
+    }
+    appendSystemMsg('🎬 视频编辑器已打开（' + list.length + ' 个视频）');
+
+    /* 开始轮询编辑器回传的结果（用于「保存至图库」） */
+    if (typeof _startVideoEditorPolling === 'function') {
+        _startVideoEditorPolling();
+    }
+}
+
+window.openVideoEditorForSelection = openVideoEditorForSelection;

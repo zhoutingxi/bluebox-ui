@@ -24,6 +24,9 @@ import io
 import os
 import sys
 import time
+import json
+import tempfile
+import uuid
 import http.client
 import subprocess
 import threading
@@ -36,6 +39,21 @@ try:
 except ImportError:
     print('[ERROR] 需要 Pillow：pip install Pillow')
     sys.exit(1)
+
+# ★ 视频编辑模块（纯 ComfyUI 官方依赖：av / numpy / Pillow）
+#   导入失败不影响缩略图功能，单独降级处理。
+# 确保脚本所在目录在 sys.path 里，才能 import 同目录的 video_edit
+# （从其它工作目录启动时，脚本目录不会自动加入搜索路径）
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+
+try:
+    import video_edit
+except Exception as _ve_err:
+    video_edit = None
+    print('[WARN] video edit unavailable: %s' % _ve_err)
+
 
 MAX_EDGE_DEFAULT = 1024
 # 长边上限。链路图大图弹窗请求 2048，实际一直被这里钳制到 2048；
@@ -457,7 +475,7 @@ class ThumbHandler(BaseHTTPRequestHandler):
 
     def _cors(self):
         self.send_header('Access-Control-Allow-Origin', '*')
-        self.send_header('Access-Control-Allow-Methods', 'GET, OPTIONS')
+        self.send_header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
         self.send_header('Access-Control-Allow-Headers', '*')
 
     def do_OPTIONS(self):
@@ -466,8 +484,356 @@ class ThumbHandler(BaseHTTPRequestHandler):
         self.send_header('Content-Length', '0')
         self.end_headers()
 
+    # ----------------------------------------------------------------
+    #  视频编辑
+    # ----------------------------------------------------------------
+
+    #: 视频编辑输出目录（应用启动时创建）
+    _vedit_dir = None
+
+    @classmethod
+    def ensure_vedit_dir(cls):
+        if cls._vedit_dir is None:
+            d = os.path.join(tempfile.gettempdir(), 'bluebox_video_edit')
+            os.makedirs(d, exist_ok=True)
+            cls._vedit_dir = d
+        return cls._vedit_dir
+
+    # ----------------------------------------------------------------
+    #  上传本地视频（供编辑器处理）
+    # ----------------------------------------------------------------
+
+    def _handle_video_upload(self):
+        """
+        POST /video-upload
+
+        为什么需要这个接口：
+          浏览器里上传的视频只有 blob: URL，后端拿不到也没法下载。
+          （/video-edit 只接受 http(s) 地址，且 host 必须在白名单内。）
+          所以改成把文件原始字节直接 POST 过来，落到临时目录，
+          返回一个 token；随后调 /video-edit 时把这个 token 作为输入即可。
+
+        请求体： 原始文件字节（application/octet-stream）
+          X-Filename: 原文件名（可选，仅用于推断扩展名）
+
+        返回：   { "ok": true, "token": "up_xxxx", "size": 123456 }
+        """
+        try:
+            length = int(self.headers.get('Content-Length') or 0)
+            # 单文件上限 512MB
+            if length <= 0 or length > 512 * 1024 * 1024:
+                self._json(400, {'ok': False, 'error': 'invalid body size'})
+                return
+
+            out_dir = self.ensure_vedit_dir()
+            token = 'up_' + uuid.uuid4().hex[:16]
+
+            # 扩展名从 X-Filename 推断，默认 mp4
+            ext = '.mp4'
+            # ★ 文件名是前端用 encodeURIComponent 编码的（中文会产生 %E4%B8%AD 这类）
+            #   直接读 header 拿到的仍是百分号编码串，必须先解码再判断扩展名；
+            #   否则中文文件名会导致 subsequent 处理出错。
+            fname_raw = (self.headers.get("X-Filename") or "")
+            try:
+                fname = urllib.parse.unquote(fname_raw)
+            except Exception:
+                fname = fname_raw
+            low = fname.lower()
+            for e in ('.mp4', '.webm', '.mkv', '.mov', '.m4v', '.avi'):
+                if low.endswith(e):
+                    ext = e
+                    break
+
+            path = os.path.join(out_dir, token + ext)
+
+            # 分块写入，避免一次性读进内存
+            CHUNK = 1024 * 1024
+            remain = length
+            with open(path, 'wb') as f:
+                while remain > 0:
+                    n = min(CHUNK, remain)
+                    buf = self.rfile.read(n)
+                    if not buf:
+                        break
+                    f.write(buf)
+                    remain -= len(buf)
+
+            size = os.path.getsize(path)
+            self._json(200, {'ok': True, 'token': token, 'size': size})
+
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            self._json(500, {'ok': False, 'error': str(e)})
+
+    def _handle_video_sequence(self):
+        """
+        POST /video-sequence —— 按时间轴序列合成
+
+        请求体：
+          {
+            "clips": [
+              {"input": "up_xxx", "in": 0, "out": 3, "gap": 0,
+               "brightness": 0, "gain": 1.0, "fade_in": 0.5, ...},
+              ...
+            ],
+            "ops": {"format": "mp4", "crf": 20, "width": 512, "height": 768}
+          }
+
+        每个 clip 的 input 可以是：
+          · up_xxx          —— 之前 /video-upload 上传的文件
+          · http(s)://...   —— 远端地址（会先下载）
+        """
+        try:
+            length = int(self.headers.get('Content-Length') or 0)
+            if length <= 0 or length > 256 * 1024:
+                self._json(400, {'ok': False, 'error': 'invalid body size'})
+                return
+            raw = self.rfile.read(length)
+            try:
+                req = json.loads(raw.decode('utf-8'))
+            except Exception as e:
+                self._json(400, {'ok': False, 'error': 'bad json: %s' % e})
+                return
+
+            if video_edit is None:
+                self._json(500, {'ok': False, 'error': 'video_edit module not found'})
+                return
+
+            raw_clips = req.get('clips') or []
+            ops = req.get('ops') or {}
+            if not raw_clips:
+                self._json(400, {'ok': False, 'error': 'no clips'})
+                return
+
+            out_dir = self.ensure_vedit_dir()
+
+            # ---- 解析每个片段的输入，转成本地路径 ----
+            clips = []
+            for idx, c in enumerate(raw_clips[:30]):
+                inp = str(c.get("input") or "")
+                if not inp:
+                    self._json(400, {"ok": False,
+                                     "error": "clip %d has no input" % idx})
+                    return
+                try:
+                    if inp.startswith("up_"):
+                        found = None
+                        for e2 in (".mp4", ".webm", ".mkv", ".mov", ".m4v", ".avi"):
+                            cand = os.path.join(out_dir, inp + e2)
+                            if os.path.isfile(cand):
+                                found = cand
+                                break
+                        if not found:
+                            raise ValueError("token not found: %s" % inp)
+                        path = found
+                    else:
+                        path = self._download_to_temp(inp, out_dir)
+                except Exception as e1:
+                    self._json(400, {"ok": False,
+                                     "error": "clip %d: %s" % (idx, e1)})
+                    return
+
+                cc = dict(c)
+                cc["path"] = path
+                clips.append(cc)
+
+            # ---- 执行 ----
+            t0 = time.time()
+            result = video_edit.process_sequence(clips, ops, out_dir)
+
+            payload = {"ok": True}
+            payload.update(result)
+            payload.pop("path", None)
+            payload["url"] = "/video-file/" + result.get("filename", "")
+            payload["elapsed"] = round(time.time() - t0, 2)
+            self._json(200, payload)
+
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            self._json(500, {"ok": False, "error": str(e)})
+
+
+    def _handle_video_edit(self):
+
+        """POST /video-edit
+        请求体 JSON：
+          {
+            "inputs":   ["http://127.0.0.1:8188/view?filename=xxx.mp4&type=output"],
+            "ops":      { ...见 video_edit.process_video... },
+            "mode":     "edit" | "concat"        （默认 edit；多输入时为 concat）
+          }
+        返回 JSON：
+          { "ok": true, "url": "/video-file/xxx.mp4", "width":..., "duration":..., ... }
+        """
+        try:
+            length = int(self.headers.get('Content-Length') or 0)
+            if length <= 0 or length > 64 * 1024:
+                self._json(400, {'ok': False, 'error': 'invalid body size'})
+                return
+            raw = self.rfile.read(length)
+            try:
+                req = json.loads(raw.decode('utf-8'))
+            except Exception as e:
+                self._json(400, {'ok': False, 'error': 'bad json: %s' % e})
+                return
+
+            if video_edit is None:
+                self._json(500, {'ok': False, 'error': 'video_edit module not found'})
+                return
+
+            inputs = req.get('inputs') or []
+            ops = req.get('ops') or {}
+            mode = req.get('mode') or ('concat' if len(inputs) > 1 else 'edit')
+
+            if not inputs:
+                self._json(400, {'ok': False, 'error': 'no inputs'})
+                return
+
+            # ---- 解析输入 ----
+            #   · http(s)://...  → 下载到临时文件
+            #   · up_xxx          → 之前 /video-upload 上传的文件，直接用
+            out_dir = self.ensure_vedit_dir()
+            local_paths = []
+            for u in inputs[:12]:          # 上限 12 段，防止滥用
+                u = str(u)
+                try:
+                    if u.startswith("up_"):
+                        # 上传的 token：在输出目录里找匹配文件
+                        found = None
+                        for e2 in (".mp4", ".webm", ".mkv", ".mov", ".m4v", ".avi"):
+                            cand = os.path.join(out_dir, u + e2)
+                            if os.path.isfile(cand):
+                                found = cand
+                                break
+                        if not found:
+                            raise ValueError("token not found: %s" % u)
+                        local_paths.append(found)
+                    else:
+                        local_paths.append(self._download_to_temp(u, out_dir))
+                except Exception as e1:
+                    self._json(400, {"ok": False, "error": "input failed: %s" % e1})
+                    return
+
+            # ---- 执行 ----
+            t0 = time.time()
+            if mode == 'concat' or len(local_paths) > 1:
+                result = video_edit.process_concat(local_paths, ops, out_dir)
+            else:
+                result = video_edit.process_video(local_paths[0], ops, out_dir)
+
+            # ---- 抽帧模式：返回图片列表 ----
+            if result.get('frames') and isinstance(result.get('frames'), list):
+                self._json(200, {
+                    'ok': True,
+                    'mode': 'frames',
+                    'frames': ['/video-file/' + f for f in result['frames']],
+                    'count': result.get('count', len(result['frames'])),
+                    'elapsed': round(time.time() - t0, 2)
+                })
+                return
+
+            # ---- 视频结果 ----
+            payload = {'ok': True}
+            payload.update(result)
+            payload.pop('path', None)
+            payload['url'] = '/video-file/' + result.get('filename', '')
+            payload['elapsed'] = round(time.time() - t0, 2)
+            self._json(200, payload)
+
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            self._json(500, {'ok': False, 'error': str(e)})
+
+    def _download_to_temp(self, url, out_dir):
+        """把远端视频下载到本地临时文件，返回路径。"""
+        import hashlib
+        pu = urllib.parse.urlparse(url)
+        if pu.scheme not in ('http', 'https') or pu.hostname not in ALLOWED_HOSTS:
+            raise ValueError('host not allowed')
+        data = _fetch_remote(url)
+        if not data:
+            raise ValueError('empty response')
+        ext = '.mp4'
+        low = url.lower()
+        for e in ('.mp4', '.webm', '.mkv', '.mov', '.m4v'):
+            if (e + '&') in low or e in low:
+                ext = e
+                break
+        name = hashlib.md5(url.encode('utf-8')).hexdigest()[:16] + ext
+        path = os.path.join(out_dir, 'in_' + name)
+        with open(path, 'wb') as f:
+            f.write(data)
+        return path
+
+    def _serve_video_file(self, name):
+        """提供视频编辑产物下载。限制在输出目录内，防路径穿越。"""
+        from urllib.parse import unquote
+        name = unquote(name or '')
+        if not name or '/' in name or '\\' in name or '..' in name:
+            self._fail(400, 'bad name')
+            return
+        out_dir = self.ensure_vedit_dir()
+        path = os.path.join(out_dir, name)
+        if not os.path.isfile(path):
+            self._fail(404, 'not found')
+            return
+        ext = os.path.splitext(name)[1].lower()
+        mime = {
+            '.mp4': 'video/mp4',
+            '.webm': 'video/webm',
+            '.mkv': 'video/x-matroska',
+            '.png': 'image/png',
+            '.jpg': 'image/jpeg',
+            '.jpeg': 'image/jpeg',
+            '.webp': 'image/webp',
+        }.get(ext, 'application/octet-stream')
+
+        try:
+            with open(path, 'rb') as f:
+                data = f.read()
+        except Exception as e:
+            self._fail(500, 'read failed: %s' % e)
+            return
+
+        self.send_response(200)
+        self._cors()
+        self.send_header('Content-Type', mime)
+        self.send_header('Content-Length', str(len(data)))
+        self.send_header('Cache-Control', 'no-store')
+        self.end_headers()
+        try:
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+
+    def do_POST(self):
+        """POST /video-edit —— 应用视频编辑操作"""
+        parsed = urllib.parse.urlparse(self.path)
+        if parsed.path == '/video-upload':
+            self._handle_video_upload()
+            return
+        if parsed.path == '/video-sequence':
+            self._handle_video_sequence()
+            return
+
+        if parsed.path == '/video-edit':
+            self._handle_video_edit()
+            return
+        self._fail(404, 'not found')
+
+
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
+
+        # ★ 视频编辑产物下载：/video-file/<文件名>
+        #    只允许读取临时输出目录内的文件，防止路径穿越。
+        if parsed.path.startswith('/video-file/'):
+            self._serve_video_file(parsed.path[len('/video-file/'):])
+            return
 
         if parsed.path == '/launch-comfyui':
             self._handle_launch()
@@ -514,6 +880,31 @@ class ThumbHandler(BaseHTTPRequestHandler):
         try:
             with _PIL_LOCK:
                 raw = _fetch_remote(target)
+                # ★ 视频直接透传：Pillow 无法解码 mp4/webm/mkv，缩略交给前端抓首帧
+                #   按 target 的扩展名判断（/view?filename=xxx.mp4 这类查询串里带扩展名）。
+                #   视频不做缩放：<video> 会按容器尺寸自行渲染，缩放反而浪费带宽和时间。
+                _lower = (target or '').lower()
+                _is_video = any(_lower.split('?')[0].endswith(ext) or
+                                (ext + '&') in _lower or
+                                ('%2e' + ext[1:]) in _lower
+                                for ext in ('.mp4', '.webm', '.mkv', '.mov', '.m4v'))
+                if _is_video:
+                    _mime = 'video/mp4'
+                    if '.webm' in _lower:
+                        _mime = 'video/webm'
+                    elif '.mkv' in _lower:
+                        _mime = 'video/x-matroska'
+                    elif '.mov' in _lower:
+                        _mime = 'video/quicktime'
+                    self.send_response(200)
+                    self._cors()
+                    self.send_header('Content-Type', _mime)
+                    self.send_header('Content-Length', str(len(raw)))
+                    self.send_header('Cache-Control', 'no-store')
+                    self.end_headers()
+                    self.wfile.write(raw)
+                    return
+
                 img = Image.open(io.BytesIO(raw))
                 img.load()
                 # 保留透明通道，统一转 RGBA 处理

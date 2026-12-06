@@ -1,0 +1,1109 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>BlueBox UI — 视频编辑器</title>
+<style>
+/* ============================================================
+   视频编辑器（多轨时间轴版）
+   ------------------------------------------------------------
+   布局参考 Premiere / 剪映的经典结构：
+     左：素材箱（可拖到时间轴）
+     中上：预览窗
+     中下：时间轴（轨道 + 播放头 + 片段）
+     右：选中片段的属性
+   ============================================================ */
+:root {
+  --bg-app: #1a1a1a;
+  --bg-panel: #242424;
+  --bg-card: #2c2c2c;
+  --bg-input: #333333;
+  --bg-track: #1e1e1e;
+  --border-soft: rgba(255, 255, 255, 0.08);
+  --border-panel: rgba(255, 255, 255, 0.12);
+  --text-main: #e8e8e8;
+  --text-soft: rgba(255, 255, 255, 0.78);
+  --text-ghost: rgba(255, 255, 255, 0.46);
+  --accent: #4da6ff;
+  --accent-bg: rgba(77, 166, 255, 0.18);
+  --accent-border: rgba(77, 166, 255, 0.5);
+  --clip-bg: linear-gradient(180deg, #3a6ea5, #2d5580);
+  --clip-selected: linear-gradient(180deg, #5b9bd5, #3d7ab5);
+  --warn: #fbbf24;
+  --danger: #ff6b6b;
+  --radius: 8px;
+  --radius-sm: 6px;
+}
+* { margin: 0; padding: 0; box-sizing: border-box; }
+html, body {
+  height: 100%; overflow: hidden;
+  background: var(--bg-app); color: var(--text-main);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+  font-size: 14px;
+  user-select: none;
+}
+
+.ve-root { display: flex; flex-direction: column; height: 100vh; }
+
+/* ---------- 顶栏 ---------- */
+.ve-header {
+  display: flex; align-items: center; gap: 12px;
+  padding: 9px 16px;
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border-soft);
+  flex-shrink: 0;
+}
+.ve-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--accent);
+}
+.ve-title svg { flex-shrink: 0; }
+.ve-sub { font-size: 12.5px; color: var(--text-soft); }
+.ve-spacer { flex: 1; }
+
+/* ---------- 主体三栏 ---------- */
+/* 底部固定的动作条会盖住视口底部约 52px，
+   这里给主体留出同等空间，避免时间轴下方的提示被挡住。 */
+.ve-body {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+  padding-bottom: 52px;
+  box-sizing: border-box;
+}
+
+/* 左：素材箱 */
+.ve-bin {
+  width: 210px; flex-shrink: 0;
+  background: var(--bg-panel);
+  border-right: 1px solid var(--border-soft);
+  display: flex; flex-direction: column; min-height: 0;
+}
+.ve-bin-title {
+  padding: 10px 12px 8px;
+  font-size: 12px; font-weight: 600;
+  color: var(--text-soft);
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+  border-bottom: 1px solid var(--border-soft);
+}
+.ve-bin-list { flex: 1; overflow-y: auto; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+.ve-bin-item {
+  display: flex; gap: 8px; align-items: center;
+  padding: 6px; border-radius: var(--radius-sm);
+  background: var(--bg-card);
+  border: 1px solid var(--border-soft);
+  cursor: grab;
+  transition: border-color .12s, background .12s;
+}
+.ve-bin-item:hover { border-color: var(--accent-border); background: #313131; }
+.ve-bin-item:active { cursor: grabbing; }
+.ve-bin-thumb {
+  width: 56px; height: 42px; flex-shrink: 0;
+  border-radius: 4px; overflow: hidden; background: #111;
+}
+.ve-bin-thumb video, .ve-bin-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.ve-bin-meta { flex: 1; min-width: 0; }
+.ve-bin-name { font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ve-bin-info { font-size: 11px; color: var(--text-soft); margin-top: 1px; }
+.ve-bin-hint {
+  padding: 8px 12px; font-size: 11.5px; color: var(--text-ghost);
+  border-top: 1px solid var(--border-soft); line-height: 1.5;
+}
+
+/* 中：预览 + 时间轴 */
+.ve-center { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+
+.ve-preview-wrap {
+  flex: 1; min-height: 0;
+  background: #101010;
+  display: flex; align-items: center; justify-content: center;
+  position: relative; padding: 12px;
+}
+/* ============================================================
+   画布缩放浮层
+   ------------------------------------------------------------
+   贴在预览区右下角，鼠标移入预览区才完全显现（平时半透明）。
+   两个按钮：适应窗口 / 原始像素，互斥高亮。
+   ============================================================ */
+.ve-preview-zoom {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  display: flex !important;   /* 兜底：始终显示 */
+  gap: 4px;
+  z-index: 30;                /* 高于视频/图片，避免被遮挡 */
+  opacity: 0.75;
+  transition: opacity .15s;
+  pointer-events: auto;
+}
+.ve-preview-wrap:hover .ve-preview-zoom { opacity: 1; }
+
+.ve-zoom-btn {
+  width: 30px;
+  height: 30px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border-radius: 6px;
+  cursor: pointer;
+  color: rgba(215, 228, 245, 0.9);
+  background: rgba(20, 26, 36, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  backdrop-filter: blur(6px);
+  transition: background .12s, color .12s, border-color .12s;
+}
+.ve-zoom-btn:hover {
+  background: rgba(52, 84, 122, 0.95);
+  color: #e8f3ff;
+  border-color: rgba(120, 175, 235, 0.6);
+}
+.ve-zoom-btn.active {
+  background: rgba(77, 166, 255, 0.3);
+  color: #cfe6ff;
+  border-color: rgba(77, 166, 255, 0.72);
+}
+
+/* 原始像素模式：不缩放，超出部分滚动查看 */
+/* ============================================================
+   预览媒体：适应窗口 = 等比填充可用空间（可放大可缩小）
+   ------------------------------------------------------------
+   之前只写了 max-width/max-height:100%，那只能「缩小」不能「放大」；
+   小分辨率视频（如 768×512）在更大的预览区里始终按 1:1 显示，
+   于是「适应窗口」和「原始像素」看起来一模一样 → 点了像没反应。
+   现在改为 width/height:100% + object-fit:contain，
+   小视频会等比放大填满区域，大视频会等比缩小，不变形。
+   ============================================================ */
+.ve-preview-wrap video, .ve-preview-wrap img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;      /* 等比缩放，不裁切不变形 */
+  border-radius: 6px;
+  background: #000;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.6);
+  display: block;
+}
+
+/* ============================================================
+   原始像素模式（1:1）
+   ------------------------------------------------------------
+   ★ 必须写在基础规则【之后】，否则 max-width:100% 会被后面的
+     .ve-preview-wrap video 覆盖，点按钮看不出变化。
+   ★ 用 margin:auto：内容比容器小时居中，比容器大时可完整滚动。
+   ============================================================ */
+.ve-preview-wrap.actual-size {
+  overflow: auto;
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-start;
+}
+.ve-preview-wrap.actual-size video,
+.ve-preview-wrap.actual-size img {
+  width: auto !important;
+  height: auto !important;
+  max-width: none !important;
+  max-height: none !important;
+  object-fit: none !important;
+  margin: auto;
+  flex-shrink: 0;
+}
+.ve-preview-empty { color: var(--text-soft); font-size: 13.5px; text-align: center; line-height: 1.7; }
+
+/* 播放控制条 */
+.ve-transport {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 14px;
+  background: var(--bg-panel);
+  border-top: 1px solid var(--border-soft);
+  flex-shrink: 0;
+  min-width: 0;
+  overflow: hidden;      /* 窗口很窄时不让内容撑破布局 */
+}
+/* 按钮和标签不压缩，保证始终可点 */
+.ve-transport > button,
+.ve-transport > .ve-timecode,
+.ve-transport > .ve-zoom-label {
+  flex-shrink: 0;
+}
+/* 缩放滑块：优先压缩它 */
+.ve-transport > #veZoom {
+  flex-shrink: 1;
+  min-width: 90px;
+}
+/* 音量滑块：其次压缩 */
+.ve-transport > #veVolume {
+  flex-shrink: 1;
+  min-width: 55px;
+}
+.ve-timecode {
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 13.5px; color: var(--text-main);
+  font-variant-numeric: tabular-nums;
+  background: var(--bg-input);
+  padding: 3px 8px; border-radius: 4px;
+  border: 1px solid var(--border-soft);
+}
+.ve-timecode .dim { color: var(--text-ghost); }
+
+/* ---------- 时间轴 ---------- */
+/* ============================================================
+   时间轴区
+   ------------------------------------------------------------
+   之前写死 height: 276px，但内部内容只有约 176px，
+   多出来的 100px 被 ve-tl-scroll 的 flex:1 吃掉了，
+   表现就是轨道和滚动条之间有一大条空白。
+   现在改成「高度自适应内容」：内部多高、容器就多高，
+   省下的空间自动让给上方预览窗。
+   ============================================================ */
+.ve-timeline {
+  flex-shrink: 0;
+  background: var(--bg-panel);
+  border-top: 1px solid var(--border-panel);
+  display: flex;
+  flex-direction: column;
+}
+.ve-tl-toolbar {
+  display: flex; align-items: center; gap: 8px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border-soft);
+  flex-shrink: 0;
+}
+.ve-tl-toolbar .ve-spacer { flex: 1; }
+.ve-zoom-label { font-size: 11.5px; color: var(--text-soft); }
+
+/* ============================================================
+   时间轴滚动区（隐藏原生滚动条，改用自定义的）
+   ------------------------------------------------------------
+   原生滚动条有三个硬伤：
+     1. 无法加两端的三角箭头（用户认不出这是滚动条）
+     2. 命中范围太窄，细滑块难拖
+     3. 悬停高亮效果在不同浏览器表现不一
+   所以这里把它完全隐藏，下面用 DOM 自己画一条。
+   ============================================================ */
+/* 滚动区高度 = 刻度尺 + 轨道，不多占空间 */
+.ve-tl-scroll {
+  flex: 0 0 auto;
+  height: calc(32px + 76px);   /* 刻度尺 + 轨道 */
+  overflow-x: auto;
+  overflow-y: hidden;
+  position: relative;
+  background: var(--bg-track);
+
+  /* 隐藏原生滚动条（三种写法覆盖各浏览器） */
+  scrollbar-width: none;          /* Firefox */
+  -ms-overflow-style: none;       /* 旧 Edge/IE */
+}
+.ve-tl-scroll::-webkit-scrollbar {
+  height: 0;
+  display: none;                  /* Chrome/Edge/Safari */
+}
+
+/* ============================================================
+   自定义时间轴滚动条
+   ------------------------------------------------------------
+   结构：
+     .ve-scrollbar
+       ├── .ve-scrollbar-btn.left   左箭头
+       ├── .ve-scrollbar-track      轨道（整条可点击翻页）
+       │     └── .ve-scrollbar-thumb 滑块（可拖动）
+       └── .ve-scrollbar-btn.right  右箭头
+   ============================================================ */
+.ve-scrollbar {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 0;
+  height: 28px;
+  padding: 0 2px;
+  background: #1c1c1c;
+  border-top: 1px solid var(--border-soft);
+  user-select: none;
+}
+
+/* 两端三角箭头 */
+.ve-scrollbar-btn {
+  flex-shrink: 0;
+  width: 30px;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  cursor: pointer;
+  color: rgba(205, 220, 240, 0.9);
+  background: rgba(255, 255, 255, 0.06);
+  border-radius: 4px;
+  font-size: 10px;
+  line-height: 1;
+  transition: background .12s, color .12s;
+}
+.ve-scrollbar-btn:hover {
+  background: rgba(90, 175, 255, 0.35);
+  color: #e3f1ff;
+}
+.ve-scrollbar-btn:active {
+  background: rgba(90, 175, 255, 0.55);
+}
+.ve-scrollbar-btn.disabled {
+  opacity: 0.28;
+  cursor: default;
+  background: rgba(255, 255, 255, 0.03);
+}
+.ve-scrollbar-btn.disabled:hover {
+  background: rgba(255, 255, 255, 0.03);
+  color: rgba(190, 205, 225, 0.75);
+}
+
+/* 轨道 */
+.ve-scrollbar-track {
+  flex: 1;
+  position: relative;
+  height: 100%;
+  margin: 0 3px;
+  background: rgba(255, 255, 255, 0.055);
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+/* 滑块 */
+.ve-scrollbar-thumb {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  min-width: 40px;
+  border-radius: 4px;
+  background: rgba(150, 170, 200, 0.62);
+  cursor: grab;
+  transition: background .12s;
+}
+.ve-scrollbar-thumb:hover {
+  background: rgba(180, 200, 230, 0.88);
+}
+.ve-scrollbar-thumb:active {
+  background: rgba(205, 225, 250, 0.98);
+  cursor: grabbing;
+}
+
+.ve-tl-inner { position: relative; height: 100%; min-width: 100%; }
+
+/* 时间刻度尺 */
+.ve-ruler {
+  height: 32px; position: sticky; top: 0; z-index: 6;
+  background: #232323;
+  border-bottom: 1px solid var(--border-soft);
+  cursor: pointer;
+}
+.ve-ruler-tick {
+  position: absolute; top: 0; bottom: 0;
+  border-left: 1px solid rgba(255, 255, 255, 0.12);
+  font-size: 13.5px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.82);
+  padding-left: 4px;
+  line-height: 32px;
+  pointer-events: none;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 轨道 */
+.ve-track {
+  position: relative;
+  height: 76px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+/* ============================================================
+   拖入时间轴时的命中区高亮
+   ------------------------------------------------------------
+   ★ 用 outline 而不是 border：
+     border 会挤占尺寸，导致片段位置抖动；
+     outline 不参与布局，绝对干净。
+   ★ outline-offset 设为负值，让高亮向【内】画，
+     不会被外层 overflow 裁掉。
+   ============================================================ */
+.ve-timeline.drop-target {
+  outline: 2px solid rgba(77, 166, 255, 0.9);
+  outline-offset: -2px;
+  background: rgba(77, 166, 255, 0.06);
+  transition: outline-color .12s, background .12s;
+}
+
+/* 轨道区域再加一层内阴影，强化「可以放这里」的感觉 */
+.ve-timeline.drop-target .ve-track {
+  background: rgba(77, 166, 255, 0.1);
+}
+
+/* 在轨道中央显示提示文字 */
+.ve-timeline.drop-target .ve-tl-scroll::after {
+  content: '松开鼠标添加到时间轴';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 20;
+  pointer-events: none;
+
+  font-size: 13.5px;
+  font-weight: 600;
+  color: #cfe6ff;
+  background: rgba(30, 58, 92, 0.94);
+  border: 1px solid rgba(77, 166, 255, 0.6);
+  border-radius: 7px;
+  padding: 7px 16px;
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.55);
+  white-space: nowrap;
+}
+
+/* 片段 */
+.ve-clip {
+  position: absolute; top: 6px; height: 64px;
+  border-radius: 5px;
+  background: var(--clip-bg);
+  border: 1.5px solid rgba(255, 255, 255, 0.22);
+  overflow: hidden;
+  cursor: grab;
+  min-width: 8px;
+  transition: border-color .12s, box-shadow .12s;
+}
+.ve-clip:active { cursor: grabbing; }
+.ve-clip.selected {
+  background: var(--clip-selected);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(77, 166, 255, 0.35);
+  z-index: 3;
+}
+.ve-clip.dragging { opacity: 0.6; z-index: 5; }
+.ve-clip-label {
+  position: absolute; left: 6px; right: 6px; top: 4px;
+  font-size: 11.5px; color: #fff;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  pointer-events: none;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.5);
+}
+.ve-clip-dur {
+  position: absolute; left: 6px; bottom: 4px;
+  font-size: 10.5px; color: rgba(255, 255, 255, 0.75);
+  pointer-events: none;
+}
+/* 淡入淡出三角 */
+.ve-clip-fade {
+  position: absolute; top: 0; bottom: 0;
+  background: rgba(0, 0, 0, 0.42);
+  pointer-events: none;
+  clip-path: polygon(0 0, 100% 0, 0 100%);
+}
+.ve-clip-fade.out { clip-path: polygon(0 0, 100% 0, 100% 100%); }
+
+/* 音量曲线：要画在淡变遮罩【之上】，否则会被半透明黑盖住 */
+.ve-clip-volcurve {
+  z-index: 5;
+}
+/* 片段文字和时长标签也在曲线上方 */
+.ve-clip-label,
+.ve-clip-dur {
+  z-index: 6;
+}
+
+/* 裁剪手柄 */
+.ve-clip-handle {
+  position: absolute; top: 0; bottom: 0; width: 8px;
+  background: rgba(255, 255, 255, 0.16);
+  cursor: ew-resize;
+  z-index: 4;
+}
+.ve-clip-handle:hover { background: rgba(255, 255, 255, 0.42); }
+.ve-clip-handle.left { left: 0; border-radius: 4px 0 0 4px; }
+.ve-clip-handle.right { right: 0; border-radius: 0 4px 4px 0; }
+
+/* 播放头 */
+.ve-playhead {
+  position: absolute; top: 0; bottom: 0; width: 2px;
+  background: #ff4d4d;
+  pointer-events: none;
+  z-index: 20;
+  box-shadow: 0 0 6px rgba(255, 77, 77, 0.7);
+}
+.ve-playhead::before {
+  content: ""; position: absolute; top: 0; left: -6px;
+  width: 14px; height: 10px;
+  background: #ff4d4d;
+  clip-path: polygon(0 0, 100% 0, 50% 100%);
+}
+
+/* 右：属性面板 */
+.ve-props {
+  width: 288px; flex-shrink: 0;
+  background: var(--bg-panel);
+  border-left: 1px solid var(--border-soft);
+  overflow-y: auto;
+  padding: 12px 14px 80px;
+}
+.ve-group { margin-bottom: 16px; }
+/* 分组标题：图标 + 文字，水平居中对齐 */
+.ve-group-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px; font-weight: 600;
+  color: var(--text-soft);
+  letter-spacing: 0.5px; text-transform: uppercase;
+  margin-bottom: 9px; padding-bottom: 5px;
+  border-bottom: 1px solid var(--border-soft);
+}
+.ve-group-title > svg {
+  flex-shrink: 0;
+  opacity: 0.88;
+}
+.ve-group-title > span {
+  line-height: 1;
+  white-space: nowrap;
+}
+.ve-row {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 8px; margin-bottom: 9px;
+}
+.ve-label { font-size: 13px; color: var(--text-soft); flex-shrink: 0; min-width: 56px; }
+.ve-control { flex: 1; display: flex; align-items: center; gap: 7px; min-width: 0; }
+.ve-control input[type="number"],
+.ve-control select {
+  flex: 1; min-width: 0;
+  background: var(--bg-input);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-sm);
+  color: var(--text-main);
+  padding: 5px 8px; font-size: 13px;
+  outline: none; font-family: inherit;
+}
+.ve-control input:focus, .ve-control select:focus { border-color: var(--accent-border); }
+.ve-control input[type="range"] { flex: 1; min-width: 0; accent-color: var(--accent); }
+.ve-val {
+  width: 60px; flex-shrink: 0; text-align: center;
+  font-size: 13px; color: var(--text-main);
+  font-variant-numeric: tabular-nums;
+  background: var(--bg-input);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-sm);
+  padding: 4px; outline: none; font-family: inherit;
+  -moz-appearance: textfield; appearance: textfield;
+}
+.ve-val::-webkit-outer-spin-button,
+.ve-val::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+.ve-val:focus { border-color: var(--accent-border); background: #2e2e2e; }
+.ve-check { display: flex; align-items: center; gap: 7px; font-size: 13px; color: var(--text-soft); cursor: pointer; }
+.ve-check input { accent-color: var(--accent); cursor: pointer; }
+.ve-nosel { color: var(--text-ghost); font-size: 13px; text-align: center; padding: 30px 10px; line-height: 1.7; }
+
+/* 属性面板底部的「应用」按钮：点击即处理，处理后预览直接看结果 */
+.ve-apply-bar {
+  padding: 16px 0 4px;
+  border-top: 1px solid var(--border-soft);
+  margin-top: 6px;
+}
+button.ve-apply {
+  width: 100%;
+  padding: 12px 0;
+  font-size: 14.5px;
+  font-weight: 700;
+  border-radius: var(--radius);
+  cursor: pointer;
+  font-family: inherit;
+  border: 1px solid rgba(251, 191, 36, 0.55);
+  background: rgba(251, 191, 36, 0.22);
+  color: #fcd34d;
+  transition: background .15s, transform .08s;
+}
+button.ve-apply:hover:not(:disabled) { background: rgba(251, 191, 36, 0.34); }
+button.ve-apply:active:not(:disabled) { transform: scale(0.985); }
+button.ve-apply:disabled { opacity: 0.45; cursor: not-allowed; }
+.ve-apply-hint {
+  font-size: 11.5px;
+  color: var(--text-ghost);
+  text-align: center;
+  margin-top: 7px;
+  line-height: 1.5;
+}
+
+/* 重置按钮：与「清空序列」同款样式，水平居中对齐「应用」 */
+.ve-reset-bar {
+  display: flex;
+  justify-content: center;
+  margin-top: 12px;
+  margin-bottom: 16px;   /* 与下方「应用」按钮拉开距离 */
+}
+.ve-reset-bar .ve-btn {
+  padding: 7px 20px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+/* ============================================================
+   时间轴溢出提示
+   ------------------------------------------------------------
+   放在视频片段块【下方】、水平居中，比贴在底部状态栏显眼得多。
+   用 position:sticky + left 让它在横向滚动时保持居中可见。
+   ============================================================ */
+
+
+/* 底部动作条 */
+.ve-actions {
+  position: fixed; left: 0; right: 0; bottom: 0;
+  display: flex; align-items: center; gap: 10px;
+  padding: 11px 16px;
+  background: rgba(36, 36, 36, 0.97);
+  backdrop-filter: blur(12px);
+  border-top: 1px solid var(--border-panel);
+  z-index: 100;
+}
+.ve-status { flex: 1; font-size: 13px; color: var(--text-soft); }
+.ve-status.error { color: var(--danger); }
+.ve-status.ok { color: #4ade80; }
+
+button.ve-btn {
+  padding: 7px 16px; font-size: 13px; font-weight: 600;
+  border-radius: var(--radius-sm); cursor: pointer;
+  font-family: inherit;
+  border: 1px solid var(--border-soft);
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-main);
+  transition: background .12s;
+  white-space: nowrap;
+}
+button.ve-btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.15); }
+button.ve-btn:disabled { opacity: 0.42; cursor: not-allowed; }
+/* 蓝色半透明按钮：导出、保存至图库 */
+button.ve-btn.primary {
+  background: rgba(77, 166, 255, 0.26);
+  color: #a8d4ff;
+  border-color: rgba(77, 166, 255, 0.55);
+  font-weight: 600;
+}
+button.ve-btn.primary:hover:not(:disabled) {
+  background: rgba(77, 166, 255, 0.42);
+  color: #cfe6ff;
+}
+button.ve-btn.primary:disabled {
+  opacity: 0.42;
+}
+button.ve-btn.icon {
+  padding: 5px 9px;
+  font-size: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* 橙色按钮（关闭） */
+button.ve-btn.warn {
+  background: rgba(251, 191, 36, 0.16);
+  color: #fcd34d;
+  border-color: rgba(251, 191, 36, 0.45);
+}
+button.ve-btn.warn:hover:not(:disabled) {
+  background: rgba(251, 191, 36, 0.3);
+  color: #fde68a;
+}
+
+/* 按钮内图标与文字对齐 */
+button.ve-btn > svg,
+button.ve-modal-close > svg {
+  flex-shrink: 0;
+  display: block;
+}
+button.ve-btn:not(.icon) {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* ============================================================
+   导出设置弹窗
+   ============================================================ */
+.ve-modal-mask {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.62);
+  z-index: 600;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  backdrop-filter: blur(3px);
+}
+.ve-modal {
+  width: 520px;
+  max-height: 86vh;
+  overflow-y: auto;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-panel);
+  border-radius: 12px;
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.75);
+  display: flex;
+  flex-direction: column;
+}
+.ve-modal-head {
+  display: flex;
+  align-items: center;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--border-soft);
+  flex-shrink: 0;
+}
+.ve-modal-head h3 {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--warn);
+}
+.ve-modal-head .ve-spacer { flex: 1; }
+.ve-modal-close {
+  width: 26px; height: 26px;
+  display: flex; align-items: center; justify-content: center;
+  padding: 0;
+  border-radius: 6px; cursor: pointer;
+  color: var(--text-soft);
+  background: transparent; border: none;
+  font-size: 17px; line-height: 1;
+}
+.ve-modal-close:hover { background: rgba(255,255,255,0.1); color: var(--text-main); }
+
+.ve-modal-body { padding: 14px 18px; }
+
+.ve-field { margin-bottom: 14px; }
+.ve-field-label {
+  display: block;
+  font-size: 12.5px;
+  color: var(--text-soft);
+  margin-bottom: 6px;
+}
+.ve-field-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ve-field-row input[type="number"],
+.ve-field-row select {
+  flex: 1;
+  min-width: 0;
+  background: var(--bg-input);
+  border: 1px solid var(--border-soft);
+  border-radius: 6px;
+  color: var(--text-main);
+  padding: 6px 9px;
+  font-size: 13px;
+  outline: none;
+  font-family: inherit;
+}
+.ve-field-row input:focus,
+.ve-field-row select:focus { border-color: var(--accent-border); }
+
+/* 分辨率预设按钮组 */
+.ve-res-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.ve-res-btn {
+  padding: 6px 4px;
+  font-size: 12px;
+  border-radius: 5px;
+  cursor: pointer;
+  font-family: inherit;
+  border: 1px solid var(--border-soft);
+  background: rgba(255,255,255,0.05);
+  color: var(--text-soft);
+  white-space: nowrap;
+  transition: all .12s;
+}
+.ve-res-btn:hover { background: rgba(255,255,255,0.11); color: var(--text-main); }
+.ve-res-btn.active {
+  background: rgba(77,166,255,0.28);
+  border-color: var(--accent-border);
+  color: #9dcaff;
+  font-weight: 600;
+}
+
+/* 预估大小 */
+.ve-estimate {
+  margin-top: 4px;
+  padding: 10px 12px;
+  background: rgba(77, 166, 255, 0.09);
+  border: 1px solid rgba(77, 166, 255, 0.28);
+  border-radius: 7px;
+  font-size: 12.5px;
+  color: var(--text-soft);
+  line-height: 1.7;
+}
+.ve-estimate b {
+  color: #9dcaff;
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+}
+.ve-estimate .warn { color: var(--warn); }
+
+.ve-modal-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 18px;
+  border-top: 1px solid var(--border-soft);
+  flex-shrink: 0;
+}
+.ve-modal-foot .ve-spacer { flex: 1; }
+
+/* 导出路径显示 */
+.ve-path-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  background: rgba(255,255,255,0.04);
+  border: 1px solid var(--border-soft);
+  border-radius: 6px;
+  font-size: 12.5px;
+  color: var(--text-soft);
+}
+.ve-path-row .ve-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-main);
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 12px;
+}
+
+/* 进度条 */
+.ve-progress { position: fixed; left: 0; right: 0; bottom: 0; height: 3px; background: rgba(255,255,255,0.08); z-index: 200; display: none; }
+.ve-progress.show { display: block; }
+.ve-progress-bar { height: 100%; width: 0%; background: linear-gradient(90deg, var(--accent), #7cc4ff); transition: width .2s; }
+
+/* Toast */
+.ve-toast {
+  position: fixed; top: 56px; left: 50%; transform: translateX(-50%);
+  padding: 9px 18px;
+  background: rgba(30, 30, 34, 0.96);
+  border: 1px solid var(--border-panel);
+  border-radius: var(--radius);
+  font-size: 13.5px; box-shadow: 0 8px 28px rgba(0,0,0,0.5);
+  z-index: 500; opacity: 0; transition: opacity .2s; pointer-events: none;
+}
+.ve-toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+<div class="ve-root">
+
+  <div class="ve-header">
+    <span class="ve-title"><svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide"><rect x="2" y="2" width="20" height="20" rx="2.18"/><line x1="7" y1="2" x2="7" y2="22"/><line x1="17" y1="2" x2="17" y2="22"/><line x1="2" y1="12" x2="22" y2="12"/><line x1="2" y1="7" x2="7" y2="7"/><line x1="2" y1="17" x2="7" y2="17"/><line x1="17" y1="17" x2="22" y2="17"/><line x1="17" y1="7" x2="22" y2="7"/></svg> BlueBox 视频编辑器</span>
+    <span class="ve-sub" id="veSubtitle">加载中…</span>
+    <span class="ve-spacer"></span>
+    <button class="ve-btn warn" id="veCloseBtn"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg> 关闭</button>
+  </div>
+
+  <div class="ve-body">
+
+    <!-- 左：素材箱 -->
+    <div class="ve-bin">
+      <div class="ve-bin-title">素材箱</div>
+      <div class="ve-bin-list" id="veBin"></div>
+      <div class="ve-bin-hint">拖到时间轴即可加入序列<br>双击也可添加</div>
+    </div>
+
+    <!-- 中：预览 + 时间轴 -->
+    <div class="ve-center">
+      <div class="ve-preview-wrap" id="vePreview">
+        <div class="ve-preview-empty">把左侧素材拖到下方时间轴<br>然后按播放预览</div>
+        <!-- 画布缩放浮层：右下角，切换「适应窗口 / 原始像素」 -->
+        <!-- 画布缩放：单按钮切换「适应窗口 ⇄ 原始像素」 -->
+        <div class="ve-preview-zoom" id="vePreviewZoom">
+          <button class="ve-zoom-btn" id="vePreviewZoomBtn" title="原始像素（点击切换）" data-mode="fit">
+            <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="3" width="18" height="18" rx="2"/>
+              <path d="M3 15h18"/>
+              <path d="M8 12v6"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="ve-transport">
+        <button class="ve-btn icon" id="vePlayBtn" title="播放 / 暂停"><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide"><polygon points="6 3 20 12 6 21 6 3"/></svg></button>
+        <button class="ve-btn icon" id="veToStartBtn" title="回到开头"><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide"><polygon points="19 20 9 12 19 4 19 20"/><line x1="5" y1="19" x2="5" y2="5"/></svg></button>
+        <span class="ve-timecode"><span id="veCurTime">00:00.00</span><span class="dim"> / </span><span id="veTotalTime">00:00.00</span></span>
+        <span class="ve-spacer" style="flex:1"></span>
+        <span class="ve-zoom-label" id="veZoomLabel">缩放 80px/s</span>
+        <input type="range" id="veZoom" min="2" max="800" step="1" value="80" style="flex:0 1 260px;min-width:90px;accent-color:var(--accent);" />
+        <button class="ve-btn icon" id="veFitBtn" title="自动缩放到刚好显示整个序列"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide"><path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/></svg></button>
+        <span style="width:1px;height:18px;background:var(--border-soft);margin:0 2px;"></span>
+        <button class="ve-btn icon" id="veMuteBtn" title="预览静音/取消静音"><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg></button>
+        <input type="range" id="veVolume" min="0" max="100" step="1" value="100" title="预览音量" style="flex:0 1 90px;min-width:55px;accent-color:var(--accent);" />
+      </div>
+
+      <div class="ve-timeline">
+        <div class="ve-tl-toolbar">
+          <button class="ve-btn icon" id="veUndoBtn" title="撤销 (Ctrl+Z)" disabled><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide"><path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/></svg></button>
+          <button class="ve-btn icon" id="veRedoBtn" title="重做 (Ctrl+Y)" disabled><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide"><path d="M21 7v6h-6"/><path d="M3 17a9 9 0 0 1 9-9 9 9 0 0 1 6 2.3L21 13"/></svg></button>
+          <span style="width:1px;height:18px;background:var(--border-soft);margin:0 2px;"></span>
+          <button class="ve-btn" id="veAddAllBtn"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg> 全部加入</button>
+          <button class="ve-btn" id="veSplitBtn" title="在播放头处分割选中片段"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/><line x1="8.12" y1="8.12" x2="12" y2="12"/></svg> 分割</button>
+          <button class="ve-btn" id="veDelClipBtn" title="删除选中片段"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg> 删除</button>
+          <span class="ve-spacer"></span>
+          <span class="ve-zoom-label" id="veSeqInfo">0 个片段</span>
+          <button class="ve-btn" id="veClearSeqBtn"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide"><path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21"/><path d="M22 21H7"/><path d="m5 11 9 9"/></svg> 清空序列</button>
+        </div>
+        <div class="ve-tl-scroll" id="veTlScroll">
+          <div class="ve-tl-inner" id="veTlInner">
+            <div class="ve-ruler" id="veRuler"></div>
+            <div class="ve-track" id="veTrack"></div>
+            <div class="ve-playhead" id="vePlayhead" style="left:0;"></div>
+          </div>
+        </div>
+        <!-- 自定义滚动条：两端三角箭头 + 可拖动滑块 -->
+        <div class="ve-scrollbar" id="veScrollbar">
+          <div class="ve-scrollbar-btn" id="veScrollLeft" title="向左滚动"><svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" stroke="none" style="display:block;"><polygon points="17 4 7 12 17 20"/></svg></div>
+          <div class="ve-scrollbar-track" id="veScrollTrack">
+            <div class="ve-scrollbar-thumb" id="veScrollThumb"></div>
+          </div>
+          <div class="ve-scrollbar-btn" id="veScrollRight" title="向右滚动"><svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" stroke="none" style="display:block;"><polygon points="7 4 17 12 7 20"/></svg></div>
+        </div>
+        
+      </div>
+    </div>
+
+    <!-- 右：属性 -->
+    <div class="ve-props" id="veProps">
+      <div class="ve-nosel">在时间轴上选择一个片段<br>即可调整它的参数</div>
+    </div>
+
+  </div>
+</div>
+
+<div class="ve-modal-mask" id="veExportModal" style="display:none;">
+  <div class="ve-modal">
+    <div class="ve-modal-head">
+      <h3>导出视频</h3>
+      <span class="ve-spacer"></span>
+      <button class="ve-modal-close" id="veExportClose" title="关闭"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
+    </div>
+
+    <div class="ve-modal-body">
+
+      <!-- 分辨率 -->
+      <div class="ve-field">
+        <label class="ve-field-label">分辨率</label>
+        <div class="ve-res-grid" id="veResGrid">
+          <button class="ve-res-btn" data-w="0" data-h="0">原始</button>
+          <button class="ve-res-btn" data-w="1920" data-h="1080">1080p</button>
+          <button class="ve-res-btn" data-w="1280" data-h="720">720p</button>
+          <button class="ve-res-btn" data-w="854" data-h="480">480p</button>
+        </div>
+        <div class="ve-field-row">
+          <input type="number" id="veExpW" min="16" step="2" placeholder="宽" />
+          <span style="color:var(--text-ghost);">×</span>
+          <input type="number" id="veExpH" min="16" step="2" placeholder="高" />
+          <label class="ve-check" style="flex-shrink:0;" title="保持原始宽高比">
+            <input type="checkbox" id="veExpLockRatio" checked />
+            <span>锁定比例</span>
+          </label>
+        </div>
+        <div style="font-size:11.5px;color:var(--text-ghost);margin-top:5px;" id="veResHint">
+          等比缩放，多余区域补黑边（不会拉伸变形）
+        </div>
+      </div>
+
+      <!-- 视频码率 -->
+      <div class="ve-field">
+        <label class="ve-field-label">视频码率</label>
+        <div class="ve-field-row">
+          <select id="veExpVideoBitrate">
+            <option value="auto">自动（按质量 CRF）</option>
+            <option value="1500000">1.5 Mbps（小体积）</option>
+            <option value="3000000">3 Mbps</option>
+            <option value="6000000">6 Mbps（推荐）</option>
+            <option value="12000000">12 Mbps</option>
+            <option value="25000000">25 Mbps（高画质）</option>
+            <option value="custom">自定义…</option>
+          </select>
+          <input type="number" id="veExpVideoBitrateCustom" min="100" step="100"
+                 placeholder="kbps" style="display:none;flex:0 0 100px;" />
+        </div>
+      </div>
+
+      <!-- 质量 -->
+      <div class="ve-field" id="veQualityField">
+        <label class="ve-field-label">质量（CRF，越小越清晰）</label>
+        <div class="ve-field-row">
+          <input type="range" id="veExpCrf" min="14" max="35" step="1" value="20" style="flex:1;accent-color:var(--accent);" />
+          <input type="number" class="ve-val" id="veExpCrfVal" min="14" max="35" step="1" value="20" />
+        </div>
+      </div>
+
+      <!-- 音频码率 -->
+      <div class="ve-field">
+        <label class="ve-field-label">音频码率</label>
+        <div class="ve-field-row">
+          <select id="veExpAudioBitrate">
+            <option value="64000">64 kbps</option>
+            <option value="128000" selected>128 kbps（推荐）</option>
+            <option value="192000">192 kbps</option>
+            <option value="256000">256 kbps</option>
+            <option value="320000">320 kbps</option>
+          </select>
+        </div>
+      </div>
+
+      <!-- 格式 -->
+      <div class="ve-field">
+        <label class="ve-field-label">格式</label>
+        <div class="ve-field-row">
+          <select id="veExpFormat">
+            <option value="mp4">MP4（H.264，兼容性最好）</option>
+            <option value="mkv">MKV（H.264）</option>
+          </select>
+        </div>
+      </div>
+
+      <!-- 保存位置 -->
+      <div class="ve-field">
+        <label class="ve-field-label">保存位置</label>
+        <div class="ve-path-row">
+          <span class="ve-path" id="veExpPath">浏览器默认下载目录</span>
+          <button class="ve-btn" id="veExpChooseDir" style="padding:4px 10px;font-size:12px;flex-shrink:0;">选择…</button>
+          <button class="ve-btn" id="veExpResetDir" style="padding:4px 10px;font-size:12px;flex-shrink:0;display:none;" title="改回浏览器默认下载">重置</button>
+        </div>
+        <div style="font-size:11.5px;color:var(--text-ghost);margin-top:6px;line-height:1.6;" id="vePathHint">
+          不选目录 = 直接下载到浏览器默认位置（通常是「下载」文件夹）。<br>
+          若要指定其它文件夹再点「选择…」——浏览器不允许选「下载」这类系统文件夹。
+        </div>
+      </div>
+
+      <!-- 预估大小 -->
+      <div class="ve-estimate" id="veEstimate">
+        预计大小：<b>—</b>
+      </div>
+
+    </div>
+
+    <div class="ve-modal-foot">
+      <span class="ve-spacer"></span>
+      <button class="ve-btn" id="veExportCancel">取消</button>
+      <button class="ve-btn primary" id="veExportConfirm">开始导出</button>
+    </div>
+  </div>
+</div>
+
+<div class="ve-progress" id="veProgress"><div class="ve-progress-bar" id="veProgressBar"></div></div>
+<div class="ve-toast" id="veToast"></div>
+
+<script src="video-mode.js"></script>
+<script src="video-editor-timeline.js"></script>
+</body>
+</html>
