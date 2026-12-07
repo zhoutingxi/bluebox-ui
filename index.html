@@ -746,21 +746,27 @@ select#modelSelect:focus{
   font-size: 20px;
 }
 
-/* 视频条目标记：左上角小播放符，和图片一眼区分 */
+/* 视频条目标记：缩略图正中的大号播放符
+   ------------------------------------------------------------
+   原来是左上角 16px 小图标，会和左上角的「生成 / 快照」
+   来源徽标叠在一起看不清。改成居中 + 放大，
+   既避开左上角，也更容易一眼分辨视频和图片。 */
 .gallery-video-badge {
   position: absolute;
-  left: 4px;
-  top: 4px;
-  width: 16px;
-  height: 16px;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: 30px;
+  height: 30px;
   display: flex;
   align-items: center;
   justify-content: center;
-  border-radius: 3px;
-  background: rgba(0, 0, 0, 0.6);
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.55);
   color: #fff;
-  font-size: 9px;
+  font-size: 14px;
   line-height: 1;
+  padding-left: 2px;   /* 三角形视觉重心偏左，右移 2px 更居中 */
   pointer-events: none;
   z-index: 3;
 }
@@ -17055,10 +17061,40 @@ function _startVideoEditorPolling() {
   }, 600);
 }
 
-/** 把编辑器送来的视频加进图库 */
+/** 把编辑器送来的结果加进图库（视频或截图） */
 function _handleVideoEditorResult(payload) {
   if (!payload || !payload.url) return;
 
+  /* ★ 截图：action = add_image
+     ------------------------------------------------------------
+     视频编辑器新增的「截图」按钮会把当前帧存成图片送过来，
+     用作视频生成的首帧 / 尾帧。
+     与视频不同：没有时长，缩略图直接用图片本身。 */
+  if (payload.action === 'add_image') {
+    const imgItem = {
+      thumbnail: payload.url,       // 图片可直接当缩略图
+      preview: payload.url,
+      original: payload.url,
+      base64: null,
+      name: payload.name || ('截图_' + Date.now() + '.png'),
+      filename: payload.name || ('截图_' + Date.now() + '.png'),
+      width: payload.width || 0,
+      height: payload.height || 0,
+      slot: null,
+      mediaKind: 'image',
+      _lastAction: 'snapshot',
+      _fromEditor: true,
+    };
+
+    imageLibrary.push(imgItem);
+    renderGallery();
+    _startVideoEditorPolling();   // 继续监听后续结果
+    appendSystemMsg('📷 已从视频编辑器添加截图：' + imgItem.name +
+      (imgItem.width ? '（' + imgItem.width + '×' + imgItem.height + '）' : ''));
+    return;
+  }
+
+  /* 视频结果 */
   const item = {
     thumbnail: null,
     preview: null,
@@ -17098,6 +17134,8 @@ function _handleVideoEditorResult(payload) {
   selectImage(idx);
 
   appendSystemMsg('🎬 视频编辑器已保存到图库：' + (item.name || ''));
+  /* 继续监听后续结果（截图 / 再次保存） */
+  _startVideoEditorPolling();
 }
 
 function _startMaskPolling() {

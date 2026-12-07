@@ -2383,6 +2383,128 @@
    *   主页轮询这个键，读到就清理并把视频加进图库。
    * 与遮罩编辑器用的是同一套机制（MaskEditorDB / images）。
    * ============================================================ */
+  /* ============================================================
+   *  截图：把当前播放头位置那一帧存成图片送进图库
+   * ------------------------------------------------------------
+   * 用途：视频生成时可以用首帧 / 尾帧继续生成。
+   *
+   * ★ 为什么让后端截，而不是浏览器 canvas 截
+   *   ----------------------------------------------------------
+   *   浏览器方案：drawImage(video) → canvas.toBlob()
+   *   问题：ComfyUI 的视频地址跨域，且响应头自相矛盾
+   *         （Access-Control-Allow-Origin: * 与
+   *          Access-Control-Allow-Credentials: true 不能同时生效），
+   *         浏览器判定 canvas 被污染（tainted），
+   *         toBlob 直接抛 SecurityError。
+   *         从快照区拖进来的视频就是这种情况；
+   *         从本地硬盘上传的 blob: 视频不受影响，所以之前时好时坏。
+   *
+   *   后端方案：把「哪个视频 + 哪个时间点」发给 /video-frame，
+   *   由 PyAV 解码取帧，完全没有跨域概念，
+   *   而且能精确 seek 到播放头的位置，不依赖当前显示的是哪一帧。
+   * ============================================================ */
+  async function captureCurrentFrame() {
+      if (state.busy) return;
+  
+      if (!state.currentVideo) { toast('当前没有可截图的画面', 'error'); return; }
+      if (state.seq.length === 0) { toast('序列为空', 'error'); return; }
+  
+      /* 播放头所在的片段 */
+      const hit = clipAtTime(state.playhead);
+      if (!hit) { toast('播放头停在空隙上，没有画面', 'error'); return; }
+  
+      const c = hit.clip;
+      const src = srcById(c.srcId);
+      if (!src) { toast('找不到片源', 'error'); return; }
+  
+      /* 源视频内的时间点 = 片段入点 + 片段内偏移 × 速度 */
+      const srcTime = c.in + hit.local * (c.speed || 1);
+  
+      setBusy(true);
+      setStatus('正在截取画面…');
+  
+      try {
+        /* 只传片段用到的颜色参数，让截图与预览一致 */
+        const ops = {
+          brightness: c.brightness || 0,
+          contrast: (c.contrast === undefined ? 1 : c.contrast),
+          saturation: (c.saturation === undefined ? 1 : c.saturation),
+          preset: c.preset || 'none',
+        };
+  
+        /* ★ 解析出后端能访问的输入引用
+           ------------------------------------------------------------
+           src.url 有两种可能：
+             · blob: / data:  浏览器本地地址，后端完全访问不到
+             · http(s) / 路径  后端能取到
+           本地硬盘拖进来的视频是 blob:，直接发过去后端会报
+           「download failed: host not allowed」。
+           所以先把 blob 上传换成一个 token（复用 ensureUploaded，
+           之前「应用」时如果已经传过就直接拿缓存）*/
+        const inputRef = await ensureUploaded(src);
+        
+        const resp = await fetch(PROXY_BASE + '/video-frame', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            input: inputRef,
+            time: srcTime,
+            ops: ops,
+          }),
+        });
+  
+        const data = await resp.json();
+        if (!resp.ok || !data.ok) {
+          throw new Error(data.error || ('HTTP ' + resp.status));
+        }
+  
+        const url = PROXY_BASE + data.url;
+        const fname = data.url.split('/').pop();
+  
+        /* 交给主页加进图库 */
+        const payload = {
+          action: 'add_image',
+          url: url,
+          name: fname,
+          width: data.width,
+          height: data.height,
+          createdAt: Date.now(),
+        };
+  
+        await new Promise((resolve, reject) => {
+          const req = indexedDB.open('MaskEditorDB', 1);
+          req.onupgradeneeded = (ev) => {
+            const db = ev.target.result;
+            if (!db.objectStoreNames.contains('images')) {
+              db.createObjectStore('images', { keyPath: 'id' });
+            }
+          };
+          req.onerror = () => reject(req.error);
+          req.onsuccess = (ev) => {
+            const db = ev.target.result;
+            const tx = db.transaction('images', 'readwrite');
+            tx.objectStore('images').put({
+              id: 'video_editor_result',
+              data: JSON.stringify(payload),
+              timestamp: Date.now(),
+            });
+            tx.oncomplete = () => { db.close(); resolve(); };
+            tx.onerror = () => { db.close(); reject(tx.error); };
+          };
+        });
+  
+        toast('✅ 已截图并加入图库（' + data.width + '×' + data.height + '）', 'ok');
+        setStatus('已截取 ' + srcTime.toFixed(2) + 's 处画面，发送至图库', 'ok');
+      } catch (e) {
+        console.error('[截图] 失败:', e);
+        setStatus('截图失败：' + e.message, 'error');
+        toast('❌ 截图失败: ' + e.message, 'error');
+      } finally {
+        setBusy(false);
+        stopFakeProgress();
+      }
+    }
+
   /* 保存至图库：没应用过就先自动应用 */
   async function saveToLibrary() {
     if (state.busy) return;
@@ -2975,6 +3097,7 @@
       if (state.selectedUid) removeClip(state.selectedUid);
       else toast('先选中片段', 'error');
     });
+    $('veSnapshotBtn').addEventListener('click', captureCurrentFrame);
     $('veClearSeqBtn').addEventListener('click', () => {
       if (state.seq.length > 0) pushUndo();
       state.seq = [];

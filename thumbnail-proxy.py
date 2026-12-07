@@ -539,7 +539,8 @@ class ThumbHandler(BaseHTTPRequestHandler):
             except Exception:
                 fname = fname_raw
             low = fname.lower()
-            for e in ('.mp4', '.webm', '.mkv', '.mov', '.m4v', '.avi'):
+            for e in ('.mp4', '.webm', '.mkv', '.mov', '.m4v', '.avi',
+                      '.png', '.jpg', '.jpeg', '.webp', '.bmp'):
                 if low.endswith(e):
                     ext = e
                     break
@@ -655,6 +656,106 @@ class ThumbHandler(BaseHTTPRequestHandler):
             self._json(500, {"ok": False, "error": str(e)})
 
 
+    def _handle_video_frame(self):
+        """POST /video-frame
+    
+        请求体 JSON：
+          {
+            "input":  "up_xxx" | "http://...",   // 素材
+            "time":   12.34,                   // 截取时间点（秒）
+            "ops":    {...}                    // 可选：亮度/对比度/饱和度/预设
+          }
+    
+        返回：
+          { "ok": true, "url": "/video-file/frame_xxx.png", "width":.., "height":.. }
+    
+        为什么需要这个接口：
+          ComfyUI 的视频地址跨域，且响应头自相矛盾
+          （Allow-Origin: * 与 Allow-Credentials: true 不能同时生效），
+          浏览器 canvas 取帧被判 tainted，toBlob 抛 SecurityError。
+          改由后端解码后完全没有这个问题。
+        """
+        try:
+            length = int(self.headers.get('Content-Length') or 0)
+            if length <= 0 or length > 64 * 1024:
+                self._json(400, {'ok': False, 'error': 'invalid body size'})
+                return
+            raw = self.rfile.read(length)
+            try:
+                req = json.loads(raw.decode('utf-8'))
+            except Exception as e:
+                self._json(400, {'ok': False, 'error': 'bad json: %s' % e})
+                return
+    
+            if video_edit is None:
+                self._json(500, {'ok': False, 'error': 'video_edit module not found'})
+                return
+    
+            inp = str(req.get('input') or '')
+            t = float(req.get('time') or 0)
+            ops = req.get('ops') or {}
+    
+            if not inp:
+                self._json(400, {'ok': False, 'error': 'no input'})
+                return
+    
+            out_dir = self.ensure_vedit_dir()
+    
+            # ---- 解析输入 ----
+            #   三种形态：
+            #     up_xxx               之前 /video-upload 上传的文件
+            #     /video-file/xxx      代理自己输出的文件（拼接/编辑产物）
+            #     http(s)://...         远端地址（ComfyUI 等）
+            if inp.startswith('up_'):
+                local = None
+                for e2 in ('.mp4', '.webm', '.mkv', '.mov', '.m4v', '.avi'):
+                    cand = os.path.join(out_dir, inp + e2)
+                    if os.path.isfile(cand):
+                        local = cand
+                        break
+                if not local:
+                    self._json(400, {'ok': False, 'error': 'token not found: %s' % inp})
+                    return
+            elif inp.startswith('/video-file/'):
+                # 代理产物：直接按文件名取本地路径，不必再走一次 HTTP
+                from urllib.parse import unquote as _uq
+                _name = _uq(inp[len('/video-file/'):])
+                if not _name or '/' in _name or '\\' in _name or '..' in _name:
+                    self._json(400, {'ok': False, 'error': 'bad filename'})
+                    return
+                local = os.path.join(out_dir, _name)
+                if not os.path.isfile(local):
+                    self._json(404, {'ok': False, 'error': 'file not found: %s' % _name})
+                    return
+            else:
+                # 远端地址。前端可能传的是相对路径（如 /view?...），补全成 8188 的地址
+                target_url = inp
+                if inp.startswith('/'):
+                    target_url = 'http://127.0.0.1:8188' + inp
+                try:
+                    local = self._download_to_temp(target_url, out_dir)
+                except Exception as e:
+                    self._json(400, {'ok': False, 'error': 'download failed: %s' % e})
+                    return
+    
+            # ---- 截帧 ----
+            t0 = time.time()
+            result = video_edit.grab_frame(local, t, out_dir, apply_ops=ops)
+    
+            self._json(200, {
+                'ok': True,
+                'url': '/video-file/' + result['filename'],
+                'width': result['width'],
+                'height': result['height'],
+                'time': result['time'],
+                'elapsed': round(time.time() - t0, 2),
+            })
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            self._json(500, {'ok': False, 'error': str(e)})
+    
+    
     def _handle_video_edit(self):
 
         """POST /video-edit
@@ -819,6 +920,10 @@ class ThumbHandler(BaseHTTPRequestHandler):
         if parsed.path == '/video-sequence':
             self._handle_video_sequence()
             return
+        if parsed.path == '/video-frame':
+            self._handle_video_frame()
+            return
+        
 
         if parsed.path == '/video-edit':
             self._handle_video_edit()

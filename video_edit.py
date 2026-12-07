@@ -222,6 +222,113 @@ def probe(path):
 #  核心：处理一个视频文件
 # ============================================================
 
+
+def grab_frame(path, t, out_dir, apply_ops=None):
+    """
+    截取视频在 t 秒处的一帧，保存为 PNG。
+
+    为什么放在后端：
+      ComfyUI 的视频地址跨域且响应头互相冲突
+      （Access-Control-Allow-Origin: * 与 Allow-Credentials: true 不能共存），
+      浏览器 canvas 取帧会被判定为 tainted，toBlob 直接抛 SecurityError。
+      后端用 PyAV 解码则完全绕开这个限制，
+      而且能精确 seek 到指定时间点，不依赖当前显示的是哪一帧。
+
+    apply_ops 可选：
+      {"brightness":.., "contrast":.., "saturation":.., "preset":".."}
+      用于让截图带上编辑器里调的滤镜，与预览画面一致。
+
+    返回 {"filename": "frame_xxx.png", "width": w, "height": h}
+    """
+    t = max(0.0, float(t or 0))
+
+    cont = av.open(path)
+    try:
+        vs = cont.streams.video[0]
+        sr = float(vs.time_base or 0)
+        target = t
+
+        frame = None
+        # 直接 seek 到目标时间附近的关键帧，再往前解到目标位置。
+        # 这样即使原视频关键帧很稀疏，也不会解整个文件。
+        try:
+            pre = max(0.0, target - 2.0)
+            cont.seek(int(pre / sr) if sr else 0, stream=vs)
+        except Exception:
+            pass
+
+        best = None
+        best_dt = None
+        for fr in cont.decode(vs):
+            if fr.pts is None or sr <= 0:
+                best = fr
+                continue
+            ft = float(fr.pts * sr)
+            dt = abs(ft - target)
+            if best_dt is None or dt < best_dt:
+                best = fr
+                best_dt = dt
+            if ft >= target:
+                break
+
+        frame = best
+        if frame is None:
+            raise ValueError("no frame decoded at t=%.3f" % t)
+
+        arr = frame.reformat(format="rgb24").to_ndarray()
+        h, w = arr.shape[0], arr.shape[1]
+
+        # 可选：套用滤镜，让截图与编辑器预览一致
+        if apply_ops:
+            arr = _apply_color_ops(arr, apply_ops)
+
+        fname = "frame_" + uuid.uuid4().hex[:10] + ".png"
+        out_path = os.path.join(out_dir, fname)
+        Image.fromarray(arr, mode="RGB").save(out_path, format="PNG")
+
+        return {"filename": fname, "width": w, "height": h, "time": t}
+    finally:
+        try:
+            cont.close()
+        except Exception:
+            pass
+
+
+def _apply_color_ops(arr, ops):
+    """把编辑器的亮度/对比度/饱和度/预设应用到单帧（uint8 RGB）。"""
+    f = arr.astype(np.float32) / 255.0
+
+    # 预设
+    pre = str(ops.get("preset") or "none").lower()
+    if pre != "none" and pre != "":
+        if "gray" in pre or "mono" in pre:
+            g = (0.299 * f[:, :, 0] + 0.587 * f[:, :, 1] + 0.114 * f[:, :, 2])
+            f = np.stack([g, g, g], axis=2)
+        elif "sepia" in pre:
+            g = (0.299 * f[:, :, 0] + 0.587 * f[:, :, 1] + 0.114 * f[:, :, 2])
+            f = np.stack([g * 1.07, g * 0.87, g * 0.62], axis=2)
+
+    # 亮度 [-0.5, 0.5]
+    bri = float(ops.get("brightness") or 0)
+    if abs(bri) > 1e-6:
+        f = f + bri
+
+    # 对比度 [0.5, 2.0]
+    con = ops.get("contrast")
+    con = 1.0 if con is None else float(con)
+    if abs(con - 1.0) > 1e-6:
+        f = (f - 0.5) * con + 0.5
+
+    # 饱和度 [0, 2.0]
+    sat = ops.get("saturation")
+    sat = 1.0 if sat is None else float(sat)
+    if abs(sat - 1.0) > 1e-6:
+        g = (0.299 * f[:, :, 0] + 0.587 * f[:, :, 1] + 0.114 * f[:, :, 2])
+        g3 = np.stack([g, g, g], axis=2)
+        f = g3 + (f - g3) * sat
+
+    return np.clip(f * 255.0, 0, 255).astype(np.uint8)
+
 def process_video(src_path, ops, out_dir, progress_cb=None):
     """
     对单个视频应用一组操作，写出新文件。
@@ -323,6 +430,11 @@ def process_video(src_path, ops, out_dir, progress_cb=None):
         crf = ops.get('crf')
         crf = int(20 if crf is None else max(0, min(51, int(crf))))
         opts['crf'] = str(crf)
+        # 关键帧间隔 2 秒，保证 seek 响应（同 process_sequence）
+        _gop = max(1, int(round(float(ops.get('fps') or 24) * 2)))
+        opts['g'] = str(_gop)
+        opts['keyint_min'] = str(_gop)
+        opts['sc_threshold'] = '0'
         ost.options = opts
 
     # ---------------- 音频流（提前探测）----------------
@@ -962,7 +1074,14 @@ def process_concat(paths, ops, out_dir, progress_cb=None):
     ost.pix_fmt = 'yuv420p'
     crf = ops.get('crf')
     crf = int(20 if crf is None else max(0, min(51, int(crf))))
-    ost.options = {'preset': 'medium', 'crf': str(crf)}
+    # 关键帧间隔：每 2 秒一个 IDR
+    # ★ 为什么必须指定：
+    #   ComfyUI 生成的视频关键帧非常稀疏（实测 362 帧只有 2 个，
+    #   间隔 10.4 秒）。原样拼接后，播放器要跳到中间某帧就得从
+    #   上一个关键帧解码上百帧，表现为「拖播放头画面不动」。
+    #   这里强制 g=2s，seek 只需解几十帧，拖动立刻响应。
+    gop = max(1, int(round(out_fps * 2)))
+    ost.options = {'preset': 'medium', 'crf': str(crf), 'g': str(gop), 'keyint_min': str(gop), 'sc_threshold': '0'}
 
     aost = None
     if has_audio_any and cont['a']:
