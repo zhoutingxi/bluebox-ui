@@ -57,6 +57,9 @@
     bin: [],            // { id, url, blobUrl, name, duration, width, height, hasFile }
     seq: [],            // { uid, srcId, in, out, gap, speed, brightness, contrast, ... }
     selectedUid: null,
+    selectedBinId: null,   // 素材箱里被点选的素材 id
+    scrubbing: false,   // 正在拖动播放头（拖拽时走合并 seek，避开解码器过载）
+    scrubbingApplied: false,   // 拖动时预览停在「已应用」模式（该模式不做跟随滚动）
     pxPerSec: 80,
     playhead: 0,        // 秒
     playing: false,
@@ -207,6 +210,9 @@
     return parts.join(' ');
   }
 
+  /** 上一次写进预览元素的滤镜值，用来避免重复写入 */
+  let _lastAppliedFilter = null;
+
   /** 把当前选中片段的滤镜应用到预览元素（仅当预览的就是该片段） */
   function applyLiveFilter() {
     const wrap = $('vePreview');
@@ -217,19 +223,26 @@
     if (!el) return;
 
     const c = selectedClip();
-    if (!c) { el.style.filter = ''; return; }
-
+    let want = '';
     /* 只有「预览的正是这个片段」时才应用，避免张冠李戴 */
-    if (c.srcId !== state.currentSrcId) { el.style.filter = ''; return; }
+    if (c && c.srcId === state.currentSrcId) want = clipFilterStyle(c);
 
-    el.style.filter = clipFilterStyle(c);
-    el.style.transition = 'filter .08s linear';
+    /* ★ 值没变就不写。
+       ------------------------------------------------------------
+       本函数在拖动播放头时被高频调用，而写入 style.filter 会让
+       <video> 的合成层失效并强制走滤镜渲染路径（通常还是软件合成），
+       是拖动掉帧的帮凶。滤镜只跟选中片段有关、跟播放头无关，
+       所以同值直接跳过。 */
+    if (want === _lastAppliedFilter) return;
+    _lastAppliedFilter = want;
+    el.style.filter = want;
   }
 
   /** 清除预览上的滤镜（切走/停止时用） */
   function clearLiveFilter() {
     const v = state.currentVideo;
     if (v) v.style.filter = '';
+    _lastAppliedFilter = null;
   }
 
   /** 选中片段 */
@@ -292,6 +305,8 @@
         } catch (e) { }
       }
       state.bin.push(item);
+      /* 后台生成「预览友好版」：关键帧加密到 0.5 秒 */
+      startProxyOptimize(item);
     }
 
     if (failed.length > 0) {
@@ -305,6 +320,80 @@
   /* ============================================================
    *  素材箱渲染
    * ============================================================ */
+  /* ============================================================
+   *  预览友好版（proxy）生成
+   * ------------------------------------------------------------
+   * 背景：浏览器 <video> 不能像 Premiere 那样直接定位任意帧，
+   *        只能「从最近的关键帧顺序解码」。
+   *        ComfyUI 生成的视频关键帧极稀疏（15 秒只有 2 个，
+   *        间隔 10.4 秒），拖到第 8 秒就要解 190 帧 → 拖动卡顿。
+   *
+   * 做法：导入后【后台】转码一份关键帧每 0.5 秒的版本，
+   *        完成后把素材的预览地址换成它。
+   *
+   * 关键设计：
+   *   · 全程异步，绝不阻塞用户 —— 转码期间用原片照常操作
+   *   · 转码失败就静默放弃，用户不会察觉
+   *   · 完成后只有「预览地址」变，时间轴上的片段不受影响
+   *     （片段存的是 srcId，跟着素材走）
+   * ============================================================ */
+  const _proxyState = {};   // srcId -> 'pending' | 'done' | 'failed'
+
+  async function startProxyOptimize(item) {
+    if (!item || !item.id) return;
+    if (_proxyState[item.id]) return;
+    _proxyState[item.id] = 'pending';
+
+    try {
+      /* 1) 先确保后端能拿到这个视频（本地文件要先上传） */
+      const inputRef = await ensureUploaded(item);
+
+      /* 2) 请求转码 */
+      const resp = await fetch(PROXY_BASE + '/video-proxy', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ input: inputRef }),
+      });
+      const data = await resp.json();
+      if (!resp.ok || !data.ok) throw new Error(data.error || ('HTTP ' + resp.status));
+
+      /* 3) 换预览地址 */
+      const proxyUrl = PROXY_BASE + data.url;
+      item.previewUrl = proxyUrl;      // 预览专用
+      console.log('[预览优化] 已设置 previewUrl:', proxyUrl.slice(-40), '| item.id =', item.id);
+      item.proxyReady = true;
+      _proxyState[item.id] = 'done';
+
+      /* ★ 记下源视频帧率（后端 probe 得到）。
+         导出帧率选「跟随源」时要用它：
+         导出帧率高于源帧率不会提升画质，只会产生重复帧、白白增大体积，
+         所以「跟随源」是最省心的默认选择。 */
+      if (data.src_fps && isFinite(Number(data.src_fps))) {
+        item.srcFps = Number(data.src_fps);
+        refreshSourceFps();
+      }
+
+      console.log('[预览优化] ' + item.name + ' 完成，用时 ' + data.elapsed + 's');
+
+      /* 4) 如果当前正在预览这个素材，重建预览元素以用上新地址 */
+      /* 正在预览这个素材：必须【先移除旧元素】再重建，
+         否则旧的 blob 元素会一直留在 DOM 里，
+         新元素即使创建了也可能被它挡住/混淆。 */
+      if (state.currentSrcId === item.id) {
+        try { state.currentVideo && state.currentVideo.pause(); } catch (e) { }
+        state.currentVideo = null;
+        state.currentSrcId = null;
+        clearPreviewContent();          // ← 关键：清掉旧的媒体元素
+        syncPreviewToPlayhead();
+        console.log('[预览优化] 已切换预览到优化版');
+      }
+      renderBin();
+    } catch (e) {
+      _proxyState[item.id] = 'failed';
+      console.warn('[预览优化] 跳过（不影响使用）:', e.message);
+    }
+  }
+
   function renderBin() {
     const box = $('veBin');
     box.innerHTML = '';
@@ -315,7 +404,7 @@
 
     state.bin.forEach((b) => {
       const d = document.createElement('div');
-      d.className = 've-bin-item';
+      d.className = 've-bin-item' + (state.selectedBinId === b.id ? ' selected' : '');
       d.draggable = true;
       d.dataset.srcId = b.id;
 
@@ -357,8 +446,141 @@
         addToSequence(b.id, null);
       });
 
+      /* 点选：只标记为选中，不加入时间轴（双击才加入）
+         ★ 素材与时间轴的选中互斥：
+           点素材就把时间轴的片段选中清掉，反之亦然（见 initTimelineInteractions）。
+           否则两个选中同时存在，Delete 到底删哪个就取决于监听注册顺序，
+           用户会看到「先删时间轴、再按一次才删素材」的错乱行为。 */
+      d.addEventListener('click', (e) => {
+        e.stopPropagation();
+        state.selectedBinId = (state.selectedBinId === b.id) ? null : b.id;
+        if (state.selectedBinId) {
+          state.selectedUid = null;
+          updateClipSelection();     // 只刷新高亮，不重建时间轴
+        }
+        renderBin();
+      });
+
+      /* 右键菜单：删除素材 */
+      d.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        state.selectedBinId = b.id;
+        state.selectedUid = null;    // 同上：焦点转到素材区
+        updateClipSelection();
+        renderBin();
+        showBinContextMenu(e.clientX, e.clientY, b.id);
+      });
+
       box.appendChild(d);
     });
+  }
+
+  /* ============================================================
+   *  删除素材
+   * ------------------------------------------------------------
+   * 素材箱里的条目可以从时间轴移除（只是删引用），
+   * 也可以从素材箱彻底删除。
+   * 彻底删除时要一并清掉：
+   *   · 时间轴上引用它的片段
+   *   · 已上传 / 预加载的缓存（避免内存泄漏）
+   * ============================================================ */
+  function removeBinItem(srcId) {
+    const idx = state.bin.findIndex(b => b.id === srcId);
+    if (idx < 0) return;
+
+    const item = state.bin[idx];
+    const usedCount = state.seq.filter(c => c.srcId === srcId).length;
+
+    const doRemove = () => {
+      pushUndo('删除素材');
+
+      /* 1) 从时间轴移除所有引用该素材的片段 */
+      state.seq = state.seq.filter(c => c.srcId !== srcId);
+
+      /* 2) 清理缓存 */
+      delete state.uploadedToken[srcId];
+      if (typeof _preloaded !== 'undefined' && _preloaded[srcId]) {
+        try { _preloaded[srcId].pause(); _preloaded[srcId].removeAttribute('src'); _preloaded[srcId].load(); } catch (er) { }
+        delete _preloaded[srcId];
+      }
+      /* 本地文件的 blob URL 由本页创建，需要主动释放 */
+      if (item.blobUrl && item.url === item.blobUrl) {
+        try { URL.revokeObjectURL(item.blobUrl); } catch (er) { }
+      }
+
+      /* 3) 从素材箱移除 */
+      state.bin.splice(idx, 1);
+
+      /* 4) 选中态清理 */
+      if (state.selectedBinId === srcId) state.selectedBinId = null;
+
+      /* 5) 如果当前预览的正是这个素材，清空预览 */
+      if (state.currentSrcId === srcId) {
+        state.currentSrcId = null;
+        state.currentVideo = null;
+        clearPreviewContent();
+      }
+
+      /* 6) 播放头/选中片段可能越界，重置到安全范围 */
+      const total = seqDuration();
+      if (state.playhead > total) state.playhead = total;
+      if (state.selectedUid && !state.seq.some(c => c.uid === state.selectedUid)) {
+        state.selectedUid = null;
+      }
+
+      renderBin();
+      renderTimeline();
+      renderProps();
+      updatePlayhead();
+      updateTransport();
+      syncPreviewToPlayhead();
+    };
+
+    if (usedCount > 0) {
+      if (!confirm('该素材正在时间轴上使用（' + usedCount + ' 个片段）。\n删除素材会同时移除这些片段，确定删除？')) return;
+    }
+    doRemove();
+  }
+
+  /* 素材箱右键菜单 */
+  let _binMenuEl = null;
+  function hideBinContextMenu() {
+    if (_binMenuEl && _binMenuEl.parentNode) _binMenuEl.parentNode.removeChild(_binMenuEl);
+    _binMenuEl = null;
+  }
+
+  function showBinContextMenu(x, y, srcId) {
+    hideBinContextMenu();
+
+    const menu = document.createElement('div');
+    menu.className = 've-ctx-menu';
+    menu.style.cssText = 'position:fixed;z-index:9999;min-width:132px;background:var(--bg-card);'
+      + 'border:1px solid var(--border-soft);border-radius:6px;padding:4px;'
+      + 'box-shadow:0 8px 24px rgba(0,0,0,.5);font-size:13px;';
+
+    const mk = (label, danger, onClick) => {
+      const it = document.createElement('div');
+      it.textContent = label;
+      it.style.cssText = 'padding:7px 10px;border-radius:4px;cursor:pointer;color:'
+        + (danger ? '#ff6b6b' : 'var(--text-main)') + ';';
+      it.addEventListener('mouseenter', () => { it.style.background = danger ? 'rgba(255,80,80,.15)' : 'rgba(255,255,255,.08)'; });
+      it.addEventListener('mouseleave', () => { it.style.background = ''; });
+      it.addEventListener('click', (ev) => { ev.stopPropagation(); hideBinContextMenu(); onClick(); });
+      menu.appendChild(it);
+    };
+
+    mk('添加到时间轴', false, () => addToSequence(srcId, null));
+    mk('删除素材', true, () => removeBinItem(srcId));
+
+    document.body.appendChild(menu);
+    /* 防止超出视口 */
+    const r = menu.getBoundingClientRect();
+    const nx = Math.min(x, window.innerWidth - r.width - 8);
+    const ny = Math.min(y, window.innerHeight - r.height - 8);
+    menu.style.left = Math.max(4, nx) + 'px';
+    menu.style.top = Math.max(4, ny) + 'px';
+    _binMenuEl = menu;
   }
 
   function esc(s) {
@@ -410,7 +632,11 @@
       state.seq.splice(Math.max(0, atIndex), 0, c);
     }
     state.selectedUid = c.uid;
+    /* ★ 加入时间轴后，操作焦点转到时间轴：
+       清掉素材区选中，否则按 Delete 会删素材而不是刚加的片段 */
+    state.selectedBinId = null;
     renderAll();
+    renderBin();
     toast('已加入序列', 'ok');
   }
 
@@ -423,19 +649,68 @@
     renderAll();
   }
 
+  /* ============================================================
+   *  在播放头处分割
+   * ------------------------------------------------------------
+   * 规则（这次改动的重点）：
+   *   · 播放头落在【某个片段内部】就分割那一段，不管它有没有被选中。
+   *     以前必须先选中片段才能分，用户得「点一下片段 → 再点分割」，
+   *     多一步操作，而且容易分错段（选中的和播放头所在的不一致）。
+   *   · 播放头落在【片段之间的空隙】时：
+   *       有选中片段 → 仍然分割选中的那段（保留旧习惯）
+   *       没有选中   → 提示无法分割
+   *   · 播放头在片段最前/最后 0.05 秒内视为不在内部，避免切出 0 长度片段。
+   * ============================================================ */
   function splitAtPlayhead() {
-    const c = selectedClip();
-    if (!c) { toast('先选中一个片段', 'error'); return; }
-    const starts = clipStarts();
-    const idx = state.seq.findIndex(x => x.uid === c.uid);
-    const start = starts[idx];
-    const dur = clipDuration(c);
-    const local = state.playhead - start;
-
-    if (local <= 0.05 || local >= dur - 0.05) {
-      toast('播放头不在片段内部', 'error');
+    if (state.seq.length === 0) {
+      toast('序列为空，先把素材拖到时间轴', 'error');
       return;
     }
+
+    const starts = clipStarts();
+
+    /* ① 优先：播放头所在的片段（未选中也能分割） */
+    const hit = clipAtTime(state.playhead);
+    let target = null;
+    if (hit) {
+      const local = hit.local;
+      const dur = clipDuration(hit.clip);
+      /* 太靠两端就切出 0 长度片段，没意义 */
+      if (local > 0.05 && local < dur - 0.05) {
+        target = { clip: hit.clip, index: hit.index, start: hit.start, local, dur };
+      }
+    }
+
+    /* ② 播放头在空隙里：退回到「选中片段」的行为 */
+    if (!target) {
+      const sel = selectedClip();
+      if (sel) {
+        const idx = state.seq.findIndex(x => x.uid === sel.uid);
+        if (idx >= 0) {
+          const start = starts[idx];
+          const dur = clipDuration(sel);
+          const local = state.playhead - start;
+          if (local > 0.05 && local < dur - 0.05) {
+            target = { clip: sel, index: idx, start, local, dur };
+          }
+        }
+      }
+    }
+
+    if (!target) {
+      /* 给出能指导下一步的提示 */
+      const sel = selectedClip();
+      if (!sel) {
+        toast('播放头不在片段内部：请把播放头移到要分割的位置', 'error');
+      } else {
+        toast('播放头不在片段内部（太靠近首尾）', 'error');
+      }
+      return;
+    }
+
+    const c = target.clip;
+    const idx = target.index;
+    const local = target.local;
 
     pushUndo();
     // 分割点对应的源时间
@@ -566,9 +841,93 @@
     renderTimeline();
     renderProps();
     updateTransport();
-    $('veSeqInfo').textContent = state.seq.length + ' 个片段 · ' + seqDuration().toFixed(1) + 's';
+    /* 「N 个片段 · x.x s」已按需求移除（原 veSeqInfo 元素不存在了） */
     /* 序列变化会影响「导出/保存」是否可用 */
     if (typeof setBusy === 'function') setBusy(state.busy);
+  }
+
+  /* ============================================================
+   *  刻度尺渲染（秒刻度 / 帧刻度自适应）
+   * ------------------------------------------------------------
+   * 缩放不够大时：只画秒级刻度（和以前一样）。
+   * 放到足够大时：每一帧都画一根细竖线 —— 这时用户是在按帧
+   *   精修，需要看到「帧」这一级的边界。
+   *
+   * 切换阈值看【帧间距】而不是固定 px/s：
+   *   帧率不同，同一个 px/s 下一帧的宽度差很多（24fps 与 60fps 差 2.5 倍）。
+   *   帧间距 >= 5px 才显示帧刻度，否则线会糊成一片。
+   *
+   * 粗亮帧线（主刻度）的规则：
+   *   在显示的每一帧里，按「能让标注不重叠」的步长挑出主刻度，
+   *   例如每秒画 / 每 5 帧画，给它更粗更亮的线 + 帧号文字。
+   *   这样既能看到帧边界，又有一个能读数的参考点。
+   * ============================================================ */
+  function renderRulerTicks(ruler, total, width) {
+    const fps = getExportFps();
+    const pxPerSec = state.pxPerSec || 80;
+    const framePx = pxPerSec / fps;          // 一帧占多少像素
+    const showFrames = framePx >= 5;         // 够宽才画帧刻度
+
+    /* ---- 秒刻度（始终存在，作为上层参照） ---- */
+    const targets = [1, 2, 5, 10, 15, 30, 60];
+    let step = 1;
+    for (const t of targets) {
+      if (t * pxPerSec >= 56) { step = t; break; }
+      step = t;
+    }
+    for (let t = 0; t <= total + step; t += step) {
+      const x = t * pxPerSec;
+      if (x > width) break;
+      const tick = document.createElement('div');
+      tick.className = 've-ruler-tick';
+      tick.style.left = x + 'px';
+      tick.textContent = (step < 1 ? t.toFixed(2) : t) + 's';
+      ruler.appendChild(tick);
+    }
+
+    if (!showFrames || !isFinite(framePx) || framePx <= 0) return;
+
+    /* ---- 帧刻度 ---- */
+    const totalFrames = Math.max(1, Math.round(total * fps));
+
+    /* 主刻度步长：标注文字约需 34px 宽，据此挑一个「每 N 帧」
+       既能保持节奏、又不至于文字挤在一起 */
+    const labelNeed = 34;
+    const stepCandidates = [1, 2, 5, 10, fps, fps * 2, fps * 5, fps * 10];
+    let majorStep = 1;
+    for (const s of stepCandidates) {
+      if (s * framePx >= labelNeed) { majorStep = s; break; }
+      majorStep = s;
+    }
+    majorStep = Math.max(1, Math.round(majorStep));
+
+    /* 用文档片段一次性插入，避免上千次 DOM 操作导致卡顿 */
+    const frag = document.createDocumentFragment();
+
+    for (let f = 0; f <= totalFrames; f++) {
+      const x = (f / fps) * pxPerSec;
+      if (x > width) break;
+
+      const isMajor = (f % majorStep === 0);
+      const line = document.createElement('div');
+      line.className = 've-frame-tick' + (isMajor ? ' major' : '');
+      line.style.left = x + 'px';
+
+      if (isMajor) {
+        /* 主刻度标注：直接给数字，不加「第/帧」。
+           整秒处写成「1s」，让秒数和帧号能一眼区分开
+           （否则 24 和 24s 会混在一起看不出哪个是秒）。
+           ★ 用 data-label 而不是 textContent：
+             文字由 CSS 的 ::after + attr() 渲染，
+             这样文字不会参与元素宽度计算，竖线始终是精确的 2px。 */
+        const isWholeSec = (f % fps === 0);
+        line.dataset.label = isWholeSec
+          ? (f / fps) + 's'
+          : String(f + 1);
+      }
+      frag.appendChild(line);
+    }
+    ruler.appendChild(frag);
   }
 
   /** 更新「缩放 xx px/s」文字 */
@@ -585,8 +944,10 @@
     const total = seqDuration();
     if (total <= 0) return;
 
-    /* 留一点余量：右边留 40px，避免最后一块贴边 */
-    const availW = scroll.clientWidth - 48;
+    /* 留一点余量：右边留 40px，避免最后一块贴边
+       ★ 用 offsetWidth 而非 clientWidth：后者会随内部内容宽度变化，
+         在「放得下 / 放不下」临界点附近来回算，导致滚动条与时间轴抖动。 */
+    const availW = scroll.offsetWidth - 48;
     if (availW <= 0) return;
 
     let px = availW / total;
@@ -623,6 +984,18 @@
   let _sbHoldTimer = null;
   let _sbHoldInterval = null;
 
+  let _sbRafPending = false;
+
+  /** 合并同一帧内的多次滚动条刷新请求（缩放拖动时会连续触发） */
+  function requestScrollbarUpdate() {
+    if (_sbRafPending) return;
+    _sbRafPending = true;
+    requestAnimationFrame(() => {
+      _sbRafPending = false;
+      updateScrollbar();
+    });
+  }
+
   /** 把真实滚动位置同步到自定义滚动条 */
   function updateScrollbar() {
     const sc = $('veTlScroll');
@@ -637,28 +1010,39 @@
     const viewW = sc.clientWidth;
     const maxScroll = Math.max(0, contentW - viewW);
 
-    /* 不需要滚动时整条隐藏 */
-    if (maxScroll <= 1) {
-      sb.style.display = 'none';
-      return;
-    }
+    /* ★ 滚动条【永不隐藏】，且【不做任何状态切换】
+       ------------------------------------------------------------
+       之前尝试过「放得下时铺满 + 变暗」的 no-scroll 状态，
+       结果在临界点（内容宽度 ≈ 可视宽度）附近剧烈闪动：
+         maxScroll = 0 → 铺满 800px、淡色
+         maxScroll = 2 → 比例 798px、亮色
+       宽度和颜色同时翻转，看起来就是忽长忽短、忽明忽暗。
+       根源是【同一处状态被两套规则切换】，只要有分支就会在
+       临界点反复横跳。
+
+       现在只用一条连续公式：滑块宽度 = 轨道宽 × (可视宽 / 内容宽)，
+       放得下时自然等于轨道宽（精确铺满），放不下时按比例缩短。
+       没有任何 if 分支，就不会有跳变的可能。 */
     sb.style.display = 'flex';
 
     const trackW = track.clientWidth;
     if (trackW <= 0) return;
 
-    /* 滑块宽度 = 可视比例，最小 40px 保证可抓 */
-    const ratio = viewW / contentW;
-    const thumbW = Math.max(40, Math.round(trackW * ratio));
+    /* 统一公式（clamp 到 [40, trackW]）：
+       内容 <= 可视 → ratio >= 1 → 取 trackW，正好铺满
+       内容 >  可视 → ratio <  1 → 按比例 */
+    const ratioRaw = contentW > 0 ? (viewW / contentW) : 1;
+    const thumbW = Math.min(trackW, Math.max(40, Math.round(trackW * Math.min(1, ratioRaw))));
     const travel = Math.max(0, trackW - thumbW);
     const left = maxScroll > 0 ? (sc.scrollLeft / maxScroll) * travel : 0;
 
     thumb.style.width = thumbW + 'px';
     thumb.style.left = left + 'px';
 
-    /* 箭头到达边界时置灰 */
+    /* 箭头到达边界时置灰。
+       无需滚动时 maxScroll = 0，两个条件都成立，天然是灰的。 */
     if (btnL) btnL.classList.toggle('disabled', sc.scrollLeft <= 0);
-    if (btnR) btnR.classList.toggle('disabled', sc.scrollLeft >= maxScroll - 1);
+    if (btnR) btnR.classList.toggle('disabled', maxScroll <= 1 || sc.scrollLeft >= maxScroll - 1);
   }
 
   function scrollByStep(dir) {
@@ -865,28 +1249,27 @@
     const track = $('veTrack');
 
     const total = Math.max(seqDuration(), 1);
-    const scrollW = ($('veTlScroll') || {}).clientWidth || 400;
-    const width = Math.max(scrollW, total * state.pxPerSec + 40);
+
+    /* ★ 宽度计算必须用【不会自我影响】的度量
+       ------------------------------------------------------------
+       原来这里用 scroll.clientWidth：
+         scrollWidth(内容) ← 依赖 → clientWidth(可视)
+       而 clientWidth 又会因为内容是否溢出、滚动条状态而变，
+       于是缩放时两者互相拉扯，出现「忽长忽短、忽明忽暗」的抖动
+       （在 120px/s 以下、内容刚好在「放得下 / 放不下」临界附近最明显）。
+
+       现在改用 tlScroll 的 offsetWidth：
+         它是元素的【边框盒宽度】，只由布局给定，
+         完全不随内部内容宽度变化，因此不存在反馈回路。
+       滚动条常驻后也没有「原滚动条占位变化」的问题。 */
+    const tlScroll = $('veTlScroll');
+    const viewW = (tlScroll && tlScroll.offsetWidth) || 400;
+    const width = Math.max(viewW, total * state.pxPerSec + 40);
     inner.style.width = width + 'px';
 
     // ---- 刻度尺 ----
     ruler.innerHTML = '';
-    // 选择合适的主刻度间隔
-    const targets = [1, 2, 5, 10, 15, 30, 60];
-    let step = 1;
-    for (const t of targets) {
-      if (t * state.pxPerSec >= 56) { step = t; break; }
-      step = t;
-    }
-    for (let t = 0; t <= total + step; t += step) {
-      const x = t * state.pxPerSec;
-      if (x > width) break;
-      const tick = document.createElement('div');
-      tick.className = 've-ruler-tick';
-      tick.style.left = x + 'px';
-      tick.textContent = t + 's';
-      ruler.appendChild(tick);
-    }
+    renderRulerTicks(ruler, total, width);
 
     // ---- 轨道片段 ----
     track.innerHTML = '';
@@ -955,8 +1338,12 @@
     });
 
     updatePlayhead();
-    /* 内容宽度变了，滚动条要跟着更新 */
-    requestAnimationFrame(updateScrollbar);
+    /* 内容宽度变了，滚动条要跟着更新。
+       ★ 用 requestScrollbarUpdate 合并同一帧内的多次请求：
+         拖动缩放滑块时 renderTimeline 会连续触发，
+         每次都排一个 rAF 会让滚动条在同一帧里被反复重算/重绘，
+         表现为滑块「忽长忽短」的闪动。 */
+    requestScrollbarUpdate();
   }
 
   /** 只更新片段选中高亮，不重建 DOM（拖动时需要） */
@@ -1015,6 +1402,25 @@
       return;
     }
 
+    /* ---- ★ 手动拖动播放头时不做「跟随」----
+       ------------------------------------------------------------
+       手已经在拖了，如果视窗还自己滚，播放头会在屏幕上打滑，
+       拖到哪都对不准，手感很差。
+       拖动时只在播放头【即将跑出视窗】时才补一下滚动，
+       保证能继续往外拖，但绝不让视窗主动追着播放头跑。 */
+    if (state.scrubbingApplied) {
+      const edge = 40;
+      if (phOnScreen > vw - edge) {
+        /* 贴到右边缘：小步右移，留出继续拖动的空间 */
+        const target = Math.min(maxScroll, phX - vw + edge);
+        if (target - sl >= 1) scroll.scrollLeft = target;
+      } else if (phOnScreen < edge && sl > 0) {
+        const target = Math.max(0, phX - edge);
+        if (sl - target >= 1) scroll.scrollLeft = target;
+      }
+      return;
+    }
+
     /* ---- 规则 1：还没越过中线，不动 ---- */
     if (phOnScreen < midX) return;
 
@@ -1033,6 +1439,128 @@
     ph.style.left = (state.playhead * state.pxPerSec) + 'px';
   }
 
+  /* ============================================================
+   *  帧显示
+   * ------------------------------------------------------------
+   * 帧率不再是固定 24，而是【跟随导出设置】：
+   *   · 导出时用弹窗里选的 fps（ops.fps 传给后端出片）；
+   *   · 时间轴上的「第 xxx 帧」用同一个值换算，保证与成片一致。
+   * 这样无论源视频是 24 / 25 / 30 / 60fps，成片帧率和显示的帧号
+   * 都由用户选定的导出帧率决定，不会出现「显示 24 帧但导出 30 帧」的错位。
+   *
+   * 精度策略：
+   *   · 播放中 / 拖动中：每帧重算，按当前 playhead 直接换算，跟随流畅；
+   *   · 停止后：以播放头最终落点为准，精确到帧；
+   *   · 帧号收敛到 1..总帧数，不出现「第 0 帧」或超出总帧数。
+   * 帧号从 1 开始（「第几帧」比「第 0 帧」自然）。
+   * ============================================================ */
+  const FPS_PRESETS = [12, 15, 24, 25, 30, 50, 60];
+
+  /** 当前生效的帧率（导出设置改动时由 syncExportFps 更新） */
+  let _currentFps = 24;
+
+  /** 导出帧率是否处于「跟随源」模式 */
+  let _fpsFollowSource = true;
+
+  /* ============================================================
+   *  「跟随源」的实现
+   * ------------------------------------------------------------
+   * 导出帧率高于源帧率不会提升画质 —— 只是把同一张画面
+   * 重复填进更多帧位，体积变大、流畅度不变（真正的插帧是另一回事）。
+   * 所以默认「跟随源」，用源视频自身的帧率导出。
+   *
+   * 源帧率从后端 probe 得到（/video-proxy 响应里的 src_fps），
+   * 存在每个素材的 item.srcFps 上。
+   *
+   * 序列里可能混有不同帧率的素材：
+   *   · 取【序列里用到的素材的最大帧率】，避免把高帧率素材降帧；
+   *   · 四舍五入到最近的整数帧，并夹到 1~120；
+   *   · 万一还没有任何素材帧率（转码未完成），先生效 24，等
+   *     refreshSourceFps() 拿到数据后自动纠正。
+   * ============================================================ */
+
+  /** 取序列中用到素材的最大源帧率；没有数据时返回 0 */
+  function sequenceSourceFps() {
+    let best = 0;
+    for (const c of state.seq) {
+      const src = srcById(c.srcId);
+      const f = src && Number(src.srcFps);
+      if (isFinite(f) && f > best) best = f;
+    }
+    /* 序列为空时，退回素材箱里的最大帧率（便于打开编辑器就有合理默认值） */
+    if (best <= 0) {
+      for (const s of state.bin) {
+        const f = Number(s && s.srcFps);
+        if (isFinite(f) && f > best) best = f;
+      }
+    }
+    return best;
+  }
+
+  /** 源帧率规范化成可用的整数值 */
+  function normalizedSourceFps() {
+    const raw = sequenceSourceFps();
+    if (!isFinite(raw) || raw <= 0) return 0;
+    return Math.max(1, Math.min(120, Math.round(raw)));
+  }
+
+  /** 源帧率数据有更新时调用：若处于跟随源模式，重新套用 */
+  function refreshSourceFps() {
+    if (!_fpsFollowSource) return;
+    applyFollowSourceFps();
+  }
+
+  function applyFollowSourceFps() {
+    const f = normalizedSourceFps();
+    if (f > 0) setExportFps(f);
+    else setExportFps(24);      // 还不知道源帧率，先给个稳妥值
+    syncFpsControlUI();
+  }
+
+  function getExportFps() {
+    const v = Number(_currentFps);
+    return (isFinite(v) && v >= 1 && v <= 120) ? v : 24;
+  }
+
+  /** 设置帧率并立即刷新帧显示（导出弹窗改 fps 时调用） */
+  function setExportFps(fps) {
+    const v = Number(fps);
+    if (!isFinite(v) || v < 1 || v > 120) return;
+    _currentFps = v;
+    updateFrameInfo();
+  }
+  window.__veSetFps = setExportFps;
+
+  /** 当前序列总帧数（至少 1 帧） */
+  function totalFrameCount() {
+    const total = (state.previewMode === 'applied' && state.appliedDuration)
+      ? state.appliedDuration
+      : seqDuration();
+    return Math.max(1, Math.round(total * getExportFps()));
+  }
+
+  /** 播放头所在帧号（1 基） */
+  function currentFrameNumber() {
+    const fps = getExportFps();
+    const total = totalFrameCount();
+    /* 用 floor：播放头在 0 ~ 1/fps 秒之间都算第 1 帧，
+       这样「停下时显示的帧」= 该时刻画面所属的那一帧 */
+    let f = Math.floor(state.playhead * fps) + 1;
+    if (!isFinite(f) || f < 1) f = 1;
+    if (f > total) f = total;
+    return f;
+  }
+
+  function updateFrameInfo() {
+    const el = $('veFrameInfo');
+    if (!el) return;
+    const cur = currentFrameNumber();
+    const total = totalFrameCount();
+    el.textContent = '第 ' + cur + ' / ' + total + ' 帧';
+    /* 悬停能看到当前按什么帧率算的，排查「帧号对不上」时有据可查 */
+    el.title = '按 ' + getExportFps() + ' fps 计算（跟随导出帧率）';
+  }
+
   function updateTransport() {
     $('veCurTime').textContent = fmt(state.playhead);
     let total;
@@ -1043,6 +1571,7 @@
     }
     $('veTotalTime').textContent = fmt(total);
     $('vePlayBtn').textContent = state.playing ? '❚❚' : '▶';
+    updateFrameInfo();
   }
 
   /* ============================================================
@@ -1052,6 +1581,33 @@
     const scroll = $('veTlScroll');
     const ruler = $('veRuler');
     const track = $('veTrack');
+
+    /* ============================================================
+     * ★ 时间轴交互先清掉「素材选中」
+     * ------------------------------------------------------------
+     * 冲突来源：素材区和时间轴各有一套选中态，
+     *   而 Delete 键有两个独立监听，素材那个注册更早，
+     *   只要 selectedBinId 非空就会抢走事件并删掉素材 ——
+     *   用户在时间轴上按 Delete 想删片段，结果素材没了。
+     *
+     * 修法：只要在【时间轴区域】发生任何按下，就先清空素材选中。
+     *   用捕获阶段挂在整个时间轴容器上，一次覆盖
+     *   刻度尺 / 轨道 / 片段 / 滚动条 等所有子区域的交互，
+     *   不必在每个分支里重复写。
+     *   素材选中只会被「直接点素材」重新建立。
+     * ============================================================ */
+    const clearBinSelOnTimeline = () => {
+      if (state.selectedBinId) {
+        state.selectedBinId = null;
+        renderBin();
+      }
+    };
+    ['mousedown', 'pointerdown', 'touchstart'].forEach((evt) => {
+      scroll.addEventListener(evt, clearBinSelOnTimeline, true);
+    });
+    /* 刻度尺在 scroll 内部，但为稳妥起见（结构若调整）也单独挂一次 */
+    ruler.addEventListener('mousedown', clearBinSelOnTimeline, true);
+    track.addEventListener('mousedown', clearBinSelOnTimeline, true);
 
     // 某点在时间轴上的秒数
     function xToTime(clientX) {
@@ -1063,15 +1619,60 @@
     // ---- 点击刻度尺 / 轨道空白：移动播放头 ----
     ruler.addEventListener('mousedown', (e) => {
       e.preventDefault();
+      /* 拖动期间标记 scrubbing：预览会合并降频 seek，
+         避免高频 seek 把解码器打满导致整页卡顿。 */
+      beginScrub();
       seekTo(xToTime(e.clientX));
       const move = (ev) => seekTo(xToTime(ev.clientX));
       const up = () => {
+        endScrub();
         window.removeEventListener('mousemove', move);
         window.removeEventListener('mouseup', up);
       };
       window.addEventListener('mousemove', move);
       window.addEventListener('mouseup', up);
     });
+
+    /* ---- 直接拖动播放头竖线 ----
+       ------------------------------------------------------------
+       以前播放头是 pointer-events:none，鼠标完全穿透，
+       用户想抓住这条线拖动时，实际触发的是下面轨道的事件，
+       表现为「拖不动」或「拖了却触发别的动作」。
+       现在让它可以接收事件，并走和刻度尺一样的 scrubbing 流程。 */
+    const playheadEl = $('vePlayhead');
+    if (playheadEl) {
+      playheadEl.addEventListener('mousedown', (e) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        e.stopPropagation();
+    
+        const sc = $('veTlScroll');
+        const rect = sc ? sc.getBoundingClientRect() : null;
+        if (!rect) return;
+    
+        /* 用鼠标在内容区里的绝对位置换算时间，
+           不依赖播放头当前在哪，抓到哪就跳到哪 */
+        const toTime = (clientX) => {
+          const x = clientX - rect.left + (sc ? sc.scrollLeft : 0);
+          return Math.max(0, x / state.pxPerSec);
+        };
+    
+        beginScrub();
+        seekTo(toTime(e.clientX));
+    
+        const move = (ev) => {
+          ev.preventDefault();
+          seekTo(toTime(ev.clientX));
+        };
+        const up = () => {
+          endScrub();
+          window.removeEventListener('mousemove', move);
+          window.removeEventListener('mouseup', up);
+        };
+        window.addEventListener('mousemove', move);
+        window.addEventListener('mouseup', up);
+      });
+    }
 
     // ---- 轨道上的交互 ----
     track.addEventListener('mousedown', (e) => {
@@ -1440,6 +2041,37 @@
     followPlayhead();
   }
 
+  /* ============================================================
+   *  拖动播放头的统一开始 / 结束
+   * ------------------------------------------------------------
+   * 三个入口（刻度尺、播放头本体、轨道空白）都用这一对函数，
+   * 免得以后再加入口时漏设标志位。
+   *
+   * 为什么记 scrubbingApplied：
+   *   「已应用」模式下滑动预览的代价最高（单一长视频反复 seek），
+   *   拖动期间要额外做「暂停 + 降频 seek」，并且禁止视窗跟随。
+   * ============================================================ */
+  function beginScrub() {
+    state.scrubbing = true;
+    state.scrubbingApplied = (state.previewMode === 'applied' && !!state.appliedUrl);
+    /* 拖动期间预览不应该继续播放：seek 和播放会抢同一个解码器 */
+    if (state.currentVideo && !state.currentVideo.paused) {
+      try { state.currentVideo.pause(); } catch (e) { }
+    }
+  }
+
+  function endScrub() {
+    const wasApplied = state.scrubbingApplied;
+    state.scrubbing = false;
+    state.scrubbingApplied = false;
+    /* 松手：立刻精确 seek 到最终位置，不受节流影响 */
+    _flushScrubNow(state.playhead);
+    if (wasApplied && state.playing && state.currentVideo) {
+      const p = state.currentVideo.play();
+      if (p && p.catch) p.catch(() => { });
+    }
+  }
+
   /** 让预览窗显示播放头位置的画面 */
   /* ============================================================
    *  预加载相邻片源
@@ -1461,7 +2093,8 @@
       if (!src || _preloaded[src.id]) continue;
       try {
         const v = document.createElement("video");
-        v.src = src.url;
+        /* 有优化版就用优化版，拖动更流畅；没有就用原片 */
+        v.src = src.previewUrl || src.url;
         v.muted = true;
         v.preload = "auto";
         v.playsInline = true;
@@ -1500,6 +2133,7 @@
       ensureZoomOverlay();
       state.currentVideo = nv;
       state.currentSrcId = appliedId;
+      _lastAppliedFilter = null;   // 换了新元素，滤镜要重新写一次
       state.appliedDuration = null;    // 等元数据到达后再填
 
       const onMeta = () => {
@@ -1519,9 +2153,35 @@
 
     /* 同一片源：只在偏差较大时纠正，避免频繁 seek 打断解码 */
     const drift = Math.abs((v.currentTime || 0) - state.playhead);
-    const tol = state.playing ? 0.35 : 0.08;
+
+    /* ★ 拖动时不再逐帧 seek
+       ------------------------------------------------------------
+       以前拖动时容差压到半帧（1/48s），等于只要有位移就 seek。
+       每次 seek 都要清解码缓冲、回解关键帧再送到目标帧，
+       20 次/秒的硬 seek 会把解码器队列打满 ——
+       表现为播放头跟得上鼠标，但整页掉帧、发粘。
+       拖动时用户的目的是「大致定位」，容差放到 0.12s，
+       真正的精确落点由松手时 endScrub() 里的 _flushScrubNow 保证。 */
+    const tol = state.scrubbing
+      ? 0.12
+      : (state.playing ? 0.35 : 0.08);
     if (drift > tol) {
-      try { v.currentTime = state.playhead; } catch (e) { }
+      if (state.scrubbing) {
+        /* 拖动中：合并到定时器里降频执行，并发起新 seek 前先等上一次 seeked */
+        _queueScrubSeekOnce(state.playhead);
+      } else if (state.playing) {
+        try { v.currentTime = state.playhead; } catch (e) { }
+      } else {
+        /* 非拖动的静态定位（点击轨道 / 快捷键）不值得互相打断：
+           上一次 seek 未完成时直接跳过，下一帧会补上 */
+        if (!_seekInFlight) {
+          _seekInFlight = true;
+          try {
+            v.currentTime = state.playhead;
+            _armSeekGuard();
+          } catch (e) { _seekInFlight = false; }
+        }
+      }
     }
 
     if (state.playing) {
@@ -1531,6 +2191,112 @@
       }
     } else {
       if (!v.paused) { try { v.pause(); } catch (e) { } }
+    }
+  }
+
+
+  /* ============================================================
+   *  拖动时的 seek 节流（合并最新目标 + 等上一次 seek 完成）
+   * ------------------------------------------------------------
+   * 为什么要节流：
+   *   鼠标 mousemove 每秒能触发上百次，每次都直接 seek 的话，
+   *   浏览器会把前一次的 seek 取消掉，结果是「多数请求白做、
+   *   画面跳着更新」。拖得越快越严重。
+   *
+   * 为什么不能用「跳到关键帧」偷懒：
+   *   用户的目的是【裁切定位】，必须看到连续变化的画面，
+   *   跳到关键帧等于 10 秒一跳，完全没法判断下刀位置。
+   *
+   * 所以这里的做法是【合并】而不是【丢弃】：
+   *   · 拖动期间只记录「最新目标时间」
+   *   · 间隔到了才真正执行一次 seek
+   *   · 每次执行用的都是当时最新位置，不会落后
+   *
+   * ★ 再加一条硬约束：上一次 seek 没完成（seeked 还没到）就绝不发新的。
+   *   只靠定时器是不够的：高码率视频单次 seek 可能要 100ms 以上，
+   *   定时器照样会往里塞，解码器队列越积越多。
+   *   完成后再补发「最新目标」，这样画面既跟得上也不会积压。
+   * ============================================================ */
+  const SCRUB_SEEK_INTERVAL = 90;   // ms，约 11fps，够判断裁切位置
+  let _scrubTimer = null;
+  let _scrubTarget = null;
+  let _seekInFlight = false;        // 已发出 seek，正在等 seeked
+
+  function _flushScrubSeek() {
+    _scrubTimer = null;
+    const t = _scrubTarget;
+    _scrubTarget = null;
+    if (t === null) return;
+    const v = state.currentVideo;
+    if (!v || v.readyState < 1) return;
+
+    /* 上一次 seek 还在路上：把目标留着，等 seeked 回调再来取 */
+    if (_seekInFlight) {
+      _scrubTarget = t;
+      return;
+    }
+
+    _seekInFlight = true;
+    try {
+      v.currentTime = t;
+      state.lastSeek = t;
+      _armSeekGuard();
+    } catch (e) {
+      _seekInFlight = false;
+    }
+  }
+
+  function _queueScrubSeekOnce(t) {
+    _scrubTarget = t;
+    if (_scrubTimer) return;      // 已经有定时器在等，只更新目标
+    _scrubTimer = setTimeout(_flushScrubSeek, SCRUB_SEEK_INTERVAL);
+  }
+
+  /* seek 完成 → 如果拖动还在继续且目标变了，补发最新目标。
+     这样松手前的最后位置不会丢，也不会在拖动中堆积多个 seek。
+
+     ★ 必须有超时兜底：seeked 依赖元素仍在解码。
+       如果期间换了片源、元素被移除，seeked 可能永远不来，
+       那 _seekInFlight 就把后续所有定位永久卡死 ——
+       表现成「播放头能拖、但画面再也不动」。
+       超时到点就强制放行。 */
+  let _seekGuardTimer = null;
+
+  function _armSeekGuard() {
+    if (_seekGuardTimer) clearTimeout(_seekGuardTimer);
+    _seekGuardTimer = setTimeout(() => {
+      _seekGuardTimer = null;
+      _seekInFlight = false;
+    }, 600);
+  }
+
+  function _clearSeekGuard() {
+    if (_seekGuardTimer) { clearTimeout(_seekGuardTimer); _seekGuardTimer = null; }
+  }
+
+  document.addEventListener('seeked', (e) => {
+    const v = state.currentVideo;
+    if (!v || e.target !== v) return;
+    _seekInFlight = false;
+    _clearSeekGuard();
+    if (state.scrubbing && _scrubTarget !== null && !_scrubTimer) {
+      _scrubTimer = setTimeout(_flushScrubSeek, SCRUB_SEEK_INTERVAL);
+    }
+  }, true);
+
+  /* 松手时立刻补一次，保证停在精确位置 */
+  function _flushScrubNow(t) {
+    if (_scrubTimer) { clearTimeout(_scrubTimer); _scrubTimer = null; }
+    _scrubTarget = null;
+    const v = state.currentVideo;
+    if (!v || v.readyState < 1) return;
+    _seekInFlight = true;
+    try {
+      v.currentTime = t;
+      state.lastSeek = t;
+      _armSeekGuard();
+    } catch (e) {
+      _seekInFlight = false;
     }
   }
 
@@ -1601,6 +2367,7 @@
       refreshZoomOverlay();   // 有了内容就显示缩放浮层
       state.currentVideo = v;
       state.currentSrcId = src.id;
+      _lastAppliedFilter = null;   // 换了新元素，滤镜要重新写一次
       state.pendingSeek = srcTime;      // 待执行的一次性 seek
       state.lastSeek = -1;
 
@@ -1629,18 +2396,48 @@
     const v = state.currentVideo;
     if (!v) return;
 
+    /* ★ 不再用 pendingSeek 阻断后续 seek
+       ------------------------------------------------------------
+       原逻辑是「pendingSeek 非空就直接 return」，本意是
+       「元数据没就绪时别 seek，等 loadedmetadata 回调处理」。
+    
+       但这会出大问题：pendingSeek 只在 doInitialSeek 成功时才清空，
+       而 doInitialSeek 里还有 `state.currentVideo !== v` 的早退分支。
+       一旦那次回调被跳过，pendingSeek 就永远是旧值，
+       之后【所有】拖动 seek 都被这行 return 掉 ——
+       表现为播放头在动、画面却完全不动。
+    
+       实际约束只有一条：没有元数据时 seek 无效。
+       直接判断 readyState 即可，不需要这个会卡死的标记。 */
+    if (v.readyState < 1) return;   // 元数据都还没加载，seek 无意义
     if (state.pendingSeek !== null && state.pendingSeek !== undefined) {
-      // 元数据还没就绪，等 loadedmetadata 回调处理，这里不做事
-      return;
+      /* 元数据已就绪，补做那次初始 seek 并清掉标记 */
+      try { v.currentTime = state.pendingSeek; } catch (e) { }
+      state.lastSeek = state.pendingSeek;
+      state.pendingSeek = null;
     }
 
     const cur = v.currentTime || 0;
     const drift = Math.abs(cur - srcTime);
-    const tol = state.playing ? 0.35 : 0.08;
-
+    
+    /* 容差：播放中放宽到 0.35s，避免频繁 seek 打断解码；
+       静止时 0.08s（约 2 帧）。
+       ★ 但拖动播放头时必须逐帧精确跟随 —— 否则每次拖动量
+         小于 2 帧就会被这个容差跳过，表现为「拖几帧才动一下」。
+         所以拖动时容差降到半帧，保证每次移动都真的 seek。 */
+    const _frameDur = 1 / 24;
+    const tol = state.scrubbing
+      ? _frameDur * 0.5
+      : (state.playing ? 0.35 : 0.08);
+    
     if (drift > tol) {
-      try { v.currentTime = srcTime; } catch (e) { }
-      state.lastSeek = srcTime;
+      if (state.scrubbing) {
+        /* 拖动中：合并到 50ms 一次，避免 seek 被浏览器互相取消 */
+        _queueScrubSeekOnce(srcTime);
+      } else {
+        try { v.currentTime = srcTime; } catch (e) { }
+        state.lastSeek = srcTime;
+      }
     }
 
     /* 播放状态同步：
@@ -1714,11 +2511,133 @@
   /* ============================================================
    *  属性面板
    * ============================================================ */
+  /* ============================================================
+   *  右侧面板占位（没有选中片段时）
+   * ------------------------------------------------------------
+   * 以前这里只放一行「请选择片段」，面板看上去是空的。
+   * 现在渲染全套参数组的【禁用副本】：结构、高度都和正常态一致，
+   * 用户在选中前后看到的是同一块面板，不会突兀地变空。
+   * ============================================================ */
+  /* 只读的参数组副本：与真实面板结构一致，但不可交互 */
+  function fillPropsGroupsReadonly(box, dur) {
+    const mkRange = (title, specs) => {
+      const g = document.createElement('div');
+      g.className = 've-group';
+      const t = document.createElement('div');
+      t.className = 've-group-title';
+      t.textContent = title;
+      g.appendChild(t);
+      specs.forEach((sp) => {
+        const row = document.createElement('div');
+        row.className = 've-row';
+        const lb = document.createElement('span');
+        lb.className = 've-label';
+        lb.textContent = sp.label;
+        const ctl = document.createElement('div');
+        ctl.className = 've-control';
+        const inp = document.createElement('input');
+        inp.type = 'range';
+        inp.min = sp.min; inp.max = sp.max; inp.step = sp.step;
+        inp.value = sp.def !== undefined ? sp.def : sp.min;
+        inp.disabled = true;
+        inp.style.flex = '1';
+        const val = document.createElement('span');
+        val.style.cssText = 'width:44px;text-align:right;font-size:12px;color:var(--text-soft);';
+        val.textContent = Number(inp.value).toFixed(sp.dec || 2) + (sp.unit || '');
+        ctl.appendChild(inp);
+        ctl.appendChild(val);
+        row.appendChild(lb);
+        row.appendChild(ctl);
+        g.appendChild(row);
+      });
+      return g;
+    };
+
+    const mkSelect = (label, opts) => {
+      const g = document.createElement('div');
+      g.className = 've-group';
+      const row = document.createElement('div');
+      row.className = 've-row';
+      const lb = document.createElement('span');
+      lb.className = 've-label';
+      lb.textContent = label;
+      const ctl = document.createElement('div');
+      ctl.className = 've-control';
+      const sel = document.createElement('select');
+      sel.disabled = true;
+      sel.style.width = '100%';
+      opts.forEach(([v, t]) => {
+        const o = document.createElement('option');
+        o.value = v; o.textContent = t;
+        sel.appendChild(o);
+      });
+      ctl.appendChild(sel);
+      row.appendChild(lb);
+      row.appendChild(ctl);
+      g.appendChild(row);
+      return g;
+    };
+
+    box.appendChild(mkRange('时间', [
+      { key: 'speed', label: '速度', min: 0.25, max: 4, step: 0.05, dec: 2, unit: 'x', def: 1 },
+    ]));
+    box.appendChild(mkRange('画面', [
+      { key: 'brightness', label: '亮度', min: -0.5, max: 0.5, step: 0.01, dec: 2, def: 0 },
+      { key: 'contrast', label: '对比度', min: 0.5, max: 2, step: 0.01, dec: 2, def: 1 },
+      { key: 'saturation', label: '饱和度', min: 0, max: 2, step: 0.01, dec: 2, def: 1 },
+    ]));
+    box.appendChild(mkSelect('滤镜', [
+      ['none', '无'], ['gray', '黑白'], ['sepia', '复古'],
+      ['warm', '暖色'], ['cool', '冷色'], ['vivid', '鲜艳'], ['invert', '反色'],
+    ]));
+    box.appendChild(mkRange('淡入淡出', [
+      { key: 'fade_in', label: '淡入', min: 0, max: 3, step: 0.1, dec: 1, unit: 's', def: 0 },
+      { key: 'fade_out', label: '淡出', min: 0, max: 3, step: 0.1, dec: 1, unit: 's', def: 0 },
+    ]));
+    box.appendChild(mkRange('音量', [
+      { key: 'gain', label: '增益', min: 0, max: 2, step: 0.05, dec: 2, unit: 'x', def: 1 },
+      { key: 'afade_in', label: '声音淡入', min: 0, max: 3, step: 0.1, dec: 1, unit: 's', def: 0 },
+      { key: 'afade_out', label: '声音淡出', min: 0, max: 3, step: 0.1, dec: 1, unit: 's', def: 0 },
+    ]));
+  }
+
+  function renderPropsPlaceholder(box) {
+    box.innerHTML = '';
+
+    /* 顶部提示 */
+    const hint = document.createElement('div');
+    hint.className = 've-nosel';
+    hint.style.cssText = 'padding:12px 10px 14px;';
+    hint.innerHTML = '未选中片段<br>在时间轴上点选一个片段即可调整参数';
+    box.appendChild(hint);
+
+    /* 禁用态的伪片段：字段与真实片段一致，只是不参与编辑 */
+    const durHint = 0;
+
+    /* 复用一个只读容器，交给参数组渲染器填充 */
+    const holder = document.createElement('div');
+    holder.className = 've-props-ghost';
+    box.appendChild(holder);
+
+    try {
+      fillPropsGroupsReadonly(holder, durHint);
+    } catch (e) {
+      /* 渲染失败不影响可用性 */
+      console.warn('[面板占位] 渲染失败:', e);
+    }
+
+    holder.style.pointerEvents = 'none';
+    holder.style.opacity = '0.45';
+    holder.style.filter = 'grayscale(0.4)';
+  }
+
   function renderProps() {
     const box = $('veProps');
     const c = selectedClip();
     if (!c) {
-      box.innerHTML = '<div class="ve-nosel">在时间轴上选择一个片段<br>即可调整它的参数</div>';
+      /* 没有选中片段时，右侧面板【保持显示】全套参数，
+         只是整体置灰禁用 —— 面板布局始终稳定，不会突然空掉。 */
+      renderPropsPlaceholder(box);
       return;
     }
     const src = srcById(c.srcId);
@@ -1885,7 +2804,10 @@
     applyBtn.className = 've-apply';
     applyBtn.id = 'veApplyBtn';
     applyBtn.textContent = state.applying ? '处理中…' : '应用';
-    applyBtn.disabled = !!state.applying;
+    /* ★ 用 isBusy() 而不是只看 applying：
+       插帧（state.busy）进行中时，「应用」按钮也要灰掉，
+       否则用户看到按钮可点、点了却没反应（被守卫拦下）。 */
+    applyBtn.disabled = isBusy();
     applyBtn.addEventListener('click', () => runApply());
     applyBar.appendChild(applyBtn);
 
@@ -1965,7 +2887,6 @@
         }
         renderTimeline();
         updateTransport();
-        $('veSeqInfo').textContent = state.seq.length + ' 个片段 · ' + seqDuration().toFixed(1) + 's';
         // 裁剪/变速会改变片段长度，属性面板的 max 需要重算
         if (!fromBox && ['in', 'out', 'speed'].includes(sp.key)) {
           // 避免每帧重建面板（会打断拖动），只在松手后重建
@@ -2050,13 +2971,71 @@
     }, 500);
   }
 
+  /* ============================================================
+   *  互斥锁：应用 / 插帧 / 导出 不能同时进行
+   * ------------------------------------------------------------
+   * 原来的问题：
+   *   · runApply 只置 state.applying，不置 busy；
+   *   · runSimpleInterpolation 只看 state.busy，不看 applying。
+   *   于是「应用进行中点插帧」能同时跑起来，后果是：
+   *     - 状态栏文字与假进度条互相覆盖；
+   *     - 插帧完成会整段替换 state.seq，而应用还在基于旧序列合成；
+   *     - 应用完成又把预览切回旧结果，出现「时间轴是新的、预览是旧的」。
+   *
+   * 做法：
+   *   1) isBusy() 统一判断，两类任务都看同一组标志；
+   *   2) setBusy(true) 时把会改变序列或触发处理的按钮全部禁用，
+   *      从交互层就杜绝并发（守卫只是第二道保险）。
+   * ============================================================ */
+
+  /** 是否正有耗时任务在跑（应用 / 插帧 / 导出等） */
+  function isBusy() {
+    return !!(state.busy || state.applying);
+  }
+
+  /** 被并发拦截时给用户一个明确反馈，而不是静默无响应 */
+  function rejectWhileBusy() {
+    toast('正在处理中，请等当前任务完成后再操作', 'error');
+  }
+
+  /* 处理期间需要禁用的控件：会改序列、会触发生成、或会切预览的 */
+  const BUSY_DISABLE_IDS = [
+    'veInterpBtn', 'veInterpMul', 'veInterpModel',   // 插帧
+    'veSplitBtn', 'veDelClipBtn', 'veAddAllBtn',     // 改序列
+    'veClearSeqBtn', 'veUndoBtn', 'veRedoBtn',       // 改序列 / 撤销
+    'veSnapshotBtn', 'veLastFrameBtn',               // 取帧（要读预览）
+  ];
+
+  /** 统一刷新「处理中」时的控件可用性 */
+  function refreshBusyControls() {
+    const busy = isBusy();
+    /* 导出 / 保存至图库：沿用原有规则（序列非空才可用），但处理中一律禁用 */
+    const canExport = !busy && state.seq.length > 0;
+    if ($('veSaveToLibBtn')) $('veSaveToLibBtn').disabled = !canExport;
+    if ($('veRunBtn')) $('veRunBtn').disabled = busy;
+
+    BUSY_DISABLE_IDS.forEach((id) => {
+      const el = $(id);
+      if (el) el.disabled = busy;
+    });
+
+    /* 应用按钮是动态生成的，单独同步禁用与文案 */
+    const applyBtn = $('veApplyBtn');
+    if (applyBtn) {
+      applyBtn.disabled = busy;
+      applyBtn.textContent = state.applying ? '处理中…' : (busy ? '请稍候…' : '应用');
+    }
+
+    /* 撤销/重做按钮本来由 updateUndoButtons 管，
+       处理中强制禁用会更稳妥，结束后再让原逻辑恢复 */
+    if (!busy && typeof updateUndoButtons === 'function') updateUndoButtons();
+  }
+
   function setBusy(b) {
     state.busy = b;
-    $('veRunBtn').disabled = b;
-    /* 序列非空就能导出/保存 —— 没结果时点下去会自动渲染 */
-    const _canExport = !b && state.seq.length > 0;
-    $('veSaveToLibBtn').disabled = !_canExport;
+    refreshBusyControls();
   }
+
 
   /* ============================================================
    *  「应用」：处理当前序列，并把结果作为预览源
@@ -2140,7 +3119,23 @@
     const ex = exportCfg || {};
     const ops = {
       format: ex.format || 'mp4',
-      fps: 24,
+      /* ★ 帧率来自弹窗（ex.fps），没传就用当前设定值。
+         后端 video_edit.py 的规则是 ops.fps 优先，缺省才回退源帧率，
+         所以这里必须显式传，否则不同源视频会导出不同帧率。 */
+      /* ★ 帧率决定顺序：
+           1. 跟随源模式 → 用源帧率（拿不到就退回当前生效值）
+           2. 调用方显式传了 ex.fps → 用它
+           3. 否则用工具栏当前生效值
+         注意：跟随源时不能读 exportCfg.fps —— 那可能是切模式前
+         残留的固定值，会把「跟随源」悄悄覆盖掉。 */
+      fps: (function () {
+        if (_fpsFollowSource) {
+          const sf = normalizedSourceFps();
+          if (sf > 0) return sf;
+        }
+        const v = Number(ex.fps);
+        return (isFinite(v) && v >= 1 && v <= 120) ? v : getExportFps();
+      })(),
       resize_mode: 'fit',       // 等比缩放 + 黑边，不拉伸
     };
     if (ex.w) ops.width = ex.w;
@@ -2171,10 +3166,12 @@
   }
 
   async function runApply() {
-    if (state.applying || state.busy) return;
+    /* ★ 与应用/插帧互斥：任何耗时任务进行中都不允许再开一个 */
+    if (isBusy()) { rejectWhileBusy(); return; }
     if (state.seq.length === 0) { toast('序列为空', 'error'); return; }
 
     state.applying = true;
+    refreshBusyControls();     // 立即禁用相关按钮
     renderProps();
     startFakeProgress();
     setStatus('正在应用…');
@@ -2198,6 +3195,7 @@
       toast('❌ ' + e.message, 'error');
     } finally {
       state.applying = false;
+      refreshBusyControls();   // 恢复按钮
       renderProps();
     }
   }
@@ -2353,6 +3351,13 @@
     }
     state.currentVideo = null;
     state.currentSrcId = null;
+    /* 旧元素的 seek 状态作废：它不会再触发 seeked，
+       不清掉的话新元素的第一次定位会被误判为「还在 seek」而跳过 */
+    _seekInFlight = false;
+    _clearSeekGuard();
+    _scrubTarget = null;
+    if (_scrubTimer) { clearTimeout(_scrubTimer); _scrubTimer = null; }
+    _lastAppliedFilter = null;
     if (wrap) {
       /* 只清预览元素，保留右下角的缩放浮层 */
       Array.from(wrap.children).forEach((ch) => {
@@ -2403,15 +3408,16 @@
    *   由 PyAV 解码取帧，完全没有跨域概念，
    *   而且能精确 seek 到播放头的位置，不依赖当前显示的是哪一帧。
    * ============================================================ */
-  async function captureCurrentFrame() {
-      if (state.busy) return;
+  async function captureFrameAt(targetTime, label) {
+      if (isBusy()) { rejectWhileBusy(); return; }
   
-      if (!state.currentVideo) { toast('当前没有可截图的画面', 'error'); return; }
+      /* 不再要求 state.currentVideo 存在：截尾帧时预览可能还没建好，
+         反正画面由后端按时间点解出来，与浏览器当前显示哪一帧无关。 */
       if (state.seq.length === 0) { toast('序列为空', 'error'); return; }
   
       /* 播放头所在的片段 */
-      const hit = clipAtTime(state.playhead);
-      if (!hit) { toast('播放头停在空隙上，没有画面', 'error'); return; }
+      const hit = clipAtTime(targetTime);
+      if (!hit) { toast((label || '当前') + '位置没有画面（可能是片段之间的空隙）', 'error'); return; }
   
       const c = hit.clip;
       const src = srcById(c.srcId);
@@ -2494,7 +3500,7 @@
         });
   
         toast('✅ 已截图并加入图库（' + data.width + '×' + data.height + '）', 'ok');
-        setStatus('已截取 ' + srcTime.toFixed(2) + 's 处画面，发送至图库', 'ok');
+        setStatus('已截取' + (label || '') + '画面（' + srcTime.toFixed(2) + 's 处），发送至图库', 'ok');
       } catch (e) {
         console.error('[截图] 失败:', e);
         setStatus('截图失败：' + e.message, 'error');
@@ -2505,9 +3511,351 @@
       }
     }
 
+  /* 截取播放头所在帧 */
+  function captureCurrentFrame() {
+    return captureFrameAt(state.playhead, '');
+  }
+
+  /* 截取整个时间轴的最后一帧
+     ------------------------------------------------------------
+     取「总时长 - 半帧」作为时间点：
+       直接用总时长会落在序列末端之外，clipAtTime 返回 null；
+     退半帧既保证落在最后一个片段内，又取到的是真正接近末帧的画面。*/
+  function captureLastFrame() {
+    if (state.seq.length === 0) { toast('序列为空', 'error'); return; }
+    const total = seqDuration();
+    if (total <= 0) { toast('时长异常，无法截取尾帧', 'error'); return; }
+    const fps = getExportFps();        // 跟随导出帧率，保证退半帧的幅度与成片一致
+    const t = Math.max(0, total - 0.5 / fps);
+    return captureFrameAt(t, '尾帧');
+  }
+
+
+
+  /* ============================================================
+   *  简易插帧（走 ComfyUI 官方工作流）
+   * ------------------------------------------------------------
+   * 这里【不包含任何插帧算法】——算法在 ComfyUI 官方节点里：
+   *   FrameInterpolationModelLoader + FrameInterpolate（RIFE/FILM）
+   * 本篇只负责数据连通：
+   *   ① 把时间轴所有片段合成一个视频（复用 /video-sequence，与导出同一条路径，
+   *      所以裁剪/变速/淡入淡出等语义完全一致）；
+   *   ② 交给后端 /video-interp 注入工作流并执行；
+   *   ③ 结果 URL 作为一个新素材加进【左侧素材区】（不落盘到图库）。
+   *
+   * 工作流文件在项目 workflows/frame-interpolation.json，
+   * 后端按 class_type 定位 LoadVideo / PrimitiveInt / SaveVideo 并改写参数。
+   * ============================================================ */
+  async function runSimpleInterpolation() {
+    /* ★ 与应用互斥：应用进行中（state.applying）也必须拦住，
+       否则两边同时跑会一边替换序列、一边基于旧序列合成，结果互相覆盖。 */
+    if (isBusy()) { rejectWhileBusy(); return; }
+    if (state.seq.length === 0) { toast('序列为空，先把素材拖到时间轴', 'error'); return; }
+
+    /* ---- 倍率 ---- */
+    let mul = parseInt(($('veInterpMul') || {}).value, 10);
+    if (!isFinite(mul)) mul = 2;
+    if (mul < 2 || mul > 8) {
+      toast('插帧倍数需在 2~8 之间', 'error');
+      if ($('veInterpMul')) $('veInterpMul').value = Math.max(2, Math.min(8, mul));
+      return;
+    }
+
+    /* ---- 模型 ---- */
+    const modelSel = $('veInterpModel');
+    const model = modelSel ? modelSel.value : '';
+    if (!model) {
+      toast('请选择插帧模型（需先把模型放进 ComfyUI/models/frame_interpolation）', 'error');
+      return;
+    }
+
+    /* ============================================================
+     * ★ 叠加插帧提示（防误操作）
+     * ------------------------------------------------------------
+     * 场景：时间轴上的素材本身已经是插帧产物（例如 ×2 = 48fps），
+     * 用户再点一次插帧并选了 ×3，他心里的预期多半是「总倍率 3 倍」，
+     * 但实际会变成 2×3 = 6 倍 —— 帧率暴涨、画质再多损失一轮，
+     * 而且用户很难在看结果之前察觉。
+     *
+     * 所以这里在真正提交前，把「当前总倍率 / 本次倍率 / 叠加后总倍率」
+     * 三个数一起摆出来，让用户明确确认。
+     * ============================================================ */
+    const prevCum = currentTimelineInterpCumulative();
+    if (prevCum > 1) {
+      const curFps = Math.round(sequenceSourceFps() || getExportFps() || 0);
+      const finalCum = prevCum * mul;
+      const finalFps = curFps > 0 ? Math.round(curFps * mul) : 0;
+      const msg =
+        '⚠️ 当前时间轴上的素材【已经插过帧】\n' +
+        '  当前状态：总 ×' + prevCum + (curFps > 0 ? '（约 ' + curFps + 'fps）' : '') + '\n\n' +
+        '  本次选择：×' + mul + '\n' +
+        '  叠加结果：×' + prevCum + ' × ' + mul + ' = 【总 ×' + finalCum + '】' +
+        (finalFps > 0 ? '（约 ' + finalFps + 'fps）' : '') + '\n\n' +
+        (prevCum * mul > 8
+          ? '⚠ 总倍数已超过 8，渲染会很慢且画质会明显下降\n\n'
+          : '') +
+        '· 点「确定」= 在现有基础上继续叠加\n' +
+        '· 点「取消」= 不执行\n\n' +
+        '如果你的本意是【总共 ' + mul + ' 倍】，\n' +
+        '请先 Ctrl+Z 撤销回到原始素材，再点一次插帧。';
+      if (!confirm(msg)) {
+        setStatus('');
+        return;
+      }
+    }
+
+    setBusy(true);
+    startFakeProgress();
+    setStatus('正在合成时间轴…');
+
+    try {
+      /* ---- ① 合成时间轴（与导出完全同一路径） ---- */
+      const usedSrcIds = [...new Set(state.seq.map(c => c.srcId))];
+      const tokenMap = {};
+      for (let i = 0; i < usedSrcIds.length; i++) {
+        const src = srcById(usedSrcIds[i]);
+        if (!src) continue;
+        setStatus('上传素材 ' + (i + 1) + '/' + usedSrcIds.length + '…');
+        tokenMap[src.id] = await ensureUploaded(src);
+      }
+
+      const clips = state.seq.map((c) => ({
+        input: tokenMap[c.srcId] || '',
+        in: c.in,
+        out: c.out,
+        gap: c.gap || 0,
+        speed: c.speed || 1,
+        keep_pitch: c.keep_pitch !== false,
+        brightness: c.brightness,
+        contrast: c.contrast,
+        saturation: c.saturation,
+        preset: c.preset,
+        fade_in: c.fade_in,
+        fade_out: c.fade_out,
+        fade_color: c.fade_color,
+        gain: c.gain,
+        afade_in: c.afade_in,
+        afade_out: c.afade_out,
+        mute: c.mute,
+      }));
+
+      setStatus('正在合成时间轴…');
+      const seqResp = await fetch(PROXY_BASE + '/video-sequence', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          clips,
+          // 插帧前先按源规格合成，不做额外缩放，避免插帧前就损失画质
+          ops: { format: 'mp4', crf: 18, fps: 0 },
+        }),
+      });
+      const seqData = await seqResp.json();
+      if (!seqResp.ok || !seqData.ok) {
+        throw new Error(seqData.error || ('合成失败 HTTP ' + seqResp.status));
+      }
+
+      /* ---- ② 交给 ComfyUI 工作流 ---- */
+      setStatus('正在插帧（×' + mul + '）…');
+      const resp = await fetch(PROXY_BASE + '/video-interp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          video: seqData.url,
+          multiplier: mul,
+          model: model,
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok || !data.ok) {
+        throw new Error(data.error || ('插帧失败 HTTP ' + resp.status));
+      }
+
+      stopFakeProgress();
+
+      /* ---- ③ 结果加进素材区，并【自动放到时间轴】 ----
+         ------------------------------------------------------------
+         为什么自动替换而不是只丢进素材区：
+           插帧的价值就是「用上新帧」。如果只放进素材区，
+           时间轴上还是原来的 24fps 片段，
+           帧数显示不变、预览也没变化，用户会以为插帧没生效。
+           自动替换后：时间轴 = 插帧结果 → 帧数翻倍、预览立即变顺滑，
+           所见即所得。原素材仍保留在素材区，随时可以再放回去。 */
+      const createdItem = addInterpolatedToBin(data, mul, model, prevCum * mul);
+      applyInterpolatedToTimeline(createdItem);
+
+      const outFps = data.fps ? Math.round(data.fps) : '?';
+      setStatus('插帧完成：×' + mul + (prevCum > 1 ? '（累计 ×' + (prevCum * mul) + '）' : '')
+        + ' · ' + outFps + 'fps · ' + (data.elapsed || 0) + 's');
+      toast('插帧完成，已应用到时间轴', 'ok');
+    } catch (e) {
+      stopFakeProgress();
+      setStatus('插帧失败');
+      toast('插帧失败：' + (e && e.message ? e.message : e), 'error');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  /**
+   * 把插帧结果换到时间轴上（整段替换）。
+   * 保留原片在素材区，用户可以随时再拖回来。
+   */
+  function applyInterpolatedToTimeline(srcItem) {
+    if (!srcItem) return;
+
+    const dur = Number(srcItem.duration) || 0;
+    if (dur <= 0) {
+      toast('插帧结果时长为 0，无法放到时间轴', 'error');
+      return;
+    }
+
+    /* 先记录撤销点（把当前的旧序列存起来，用户可 Ctrl+Z 回到插帧前） */
+    pushUndo();
+
+    const uid = nextUid();
+    state.seq = [{
+      uid: uid,
+      srcId: srcItem.id,
+      in: 0,
+      out: dur,
+      gap: 0,
+      speed: 1,
+      keep_pitch: true,
+      brightness: 0,
+      contrast: 1,
+      saturation: 1,
+      preset: 'none',
+      fade_in: 0,
+      fade_out: 0,
+      fade_color: 'black',
+      gain: 1,
+      afade_in: 0,
+      afade_out: 0,
+      mute: false,
+    }];
+
+    state.selectedUid = uid;
+    state.playhead = 0;
+
+    /* 序列换了，之前「应用」出来的合成结果就过期了，
+       必须退回时间轴预览，否则预览还停在旧结果上（画面不动）。 */
+    state.previewMode = 'timeline';
+    state.appliedUrl = null;
+    state.appliedDuration = null;
+    state._seqDirty = false;
+    state.lastUrl = null;
+    state._lastSig = null;
+    if (state.currentVideo) {
+      try { state.currentVideo.pause(); } catch (e) { }
+    }
+    state.currentVideo = null;
+    state.currentSrcId = null;
+
+    /* 关键：新素材的帧率（48/96）要成为时间轴帧号的换算基准，
+       这样「第 x / N 帧」立刻按插帧后的帧数显示。
+
+       两种情况：
+         · 跟随源模式：直接把实际帧率写进当前值即可，
+           下拉框仍停在「跟随源」（它现在代表的正是这段插帧结果）。
+         · 固定帧率模式：用户明确指定了导出帧率，不该被插帧结果改写，
+           只提示一下差异，尊重用户的选择。 */
+    if (_fpsFollowSource) {
+      setExportFps(srcItem.srcFps || getExportFps());
+    }
+    syncFpsControlUI();
+
+    renderAll();
+    syncPreviewToPlayhead();
+  }
+
+  /**
+   * 当前时间轴上素材的【累积插帧倍数】。
+   * 没插过帧返回 1；插过则返回其记录的总倍率（如 2、4、6）。
+   *
+   * 判断依据是素材的 interp.cumulative；老数据没有该字段时，
+   * 用 srcFps 与原始帧率的关系估算不出来（原始帧率已丢失），
+   * 此时退回 multiplier 作为近似 —— 宁可多提示一次，也不要漏提示。
+   */
+  function currentTimelineInterpCumulative() {
+    let cum = 1;
+    for (const c of state.seq) {
+      const src = srcById(c.srcId);
+      if (!src || !src.interp) continue;
+      const v = Number(src.interp.cumulative || src.interp.multiplier || 1);
+      if (isFinite(v) && v > cum) cum = v;
+    }
+    return cum;
+  }
+
+  /** 把插帧结果作为一个新素材加入左侧素材区 */
+  function addInterpolatedToBin(data, mul, model, cumulativeMul) {
+    const id = 'src' + (uidCounter++);
+    const url = PROXY_BASE + data.url;
+    const item = {
+      id: id,
+      url: url,
+      blobUrl: null,
+      hasFile: false,
+      name: '插帧×' + mul + ' · ' + (data.fps ? Math.round(data.fps) : '?') + 'fps',
+      duration: data.duration || 0,
+      width: data.width || 0,
+      height: data.height || 0,
+      /* 插帧产物已经是 48/96fps，导出时若选固定帧率会二次重采样，
+         记下它自身的帧率，供「跟随源」正确取值 */
+      srcFps: data.fps || 0,
+      /* multiplier = 本次倍率；cumulative = 从原始素材算起的【总倍率】。
+         叠加插帧时，用户容易把「本次倍率」误当成「总倍率」
+         （比如在已×2 的素材上再选 ×3，实际变成 ×6），
+         所以这里必须把总倍率记下来，供下一次点击时提示。 */
+      interp: {
+        multiplier: mul,
+        cumulative: cumulativeMul || mul,
+        model: model,
+      },
+    };
+
+    state.bin.push(item);
+    renderBin();
+
+    /* 注意：这里【不】调用 refreshSourceFps()。
+       原因：refreshSourceFps 会按「素材区最大帧率」改导出帧率，
+       若素材区里同时有 24fps 原片和 48fps 插帧结果，
+       就连预览原片时帧号也会变成 48 基准 —— 那是假帧号。
+       帧率基准改由 applyInterpolatedToTimeline() 在真正把结果
+       放到时间轴时按该素材的 fps 设置，语义才准确。 */
+    return item;
+  }
+
+  /** 拉取 ComfyUI/models/frame_interpolation 下的模型列表 */
+  async function loadInterpModels() {
+    const sel = $('veInterpModel');
+    if (!sel) return;
+    try {
+      const r = await fetch(PROXY_BASE + '/interp-models');
+      const d = await r.json();
+      const list = (d && d.models) || [];
+      if (list.length === 0) {
+        sel.innerHTML = '<option value="">（无可用模型）</option>';
+        return;
+      }
+      const prev = sel.value;
+      sel.innerHTML = list
+        .map((m) => '<option value="' + m + '">' + m + '</option>')
+        .join('');
+      /* 尽量保留用户上次的选择；优先默认 rife */
+      if (prev && list.indexOf(prev) >= 0) sel.value = prev;
+      else {
+        const rife = list.find((m) => /rife/i.test(m));
+        sel.value = rife || list[0];
+      }
+    } catch (e) {
+      sel.innerHTML = '<option value="">读取失败</option>';
+    }
+  }
+
   /* 保存至图库：没应用过就先自动应用 */
   async function saveToLibrary() {
-    if (state.busy) return;
+    if (isBusy()) { rejectWhileBusy(); return; }
     if (state.seq.length === 0) { toast('序列为空', 'error'); return; }
 
     if (!window.opener) {
@@ -2654,6 +4002,7 @@
     crf: 20,
     audioBitrate: 128000,
     format: 'mp4',
+    fps: 24,         // 导出帧率；同时是时间轴「第 xxx 帧」的换算基准
   };
 
   /** 根据码率与时长相算预估大小 */
@@ -2732,6 +4081,14 @@
     exportCfg.crf = prefs.crf || 20;
     exportCfg.audioBitrate = prefs.audioBitrate || 128000;
     exportCfg.format = prefs.format || 'mp4';
+    /* 帧率：恢复上次选择，并同步到时间轴显示。
+       注意主工具栏的下拉框是常驻的，由 initFpsControl() 单独同步，
+       这里只保证 exportCfg.fps 与实际生效帧率一致。 */
+    exportCfg.fps = (function () {
+      const v = Number(prefs.fps);
+      return (isFinite(v) && v >= 1 && v <= 120) ? Math.round(v) : 24;
+    })();
+    setExportFps(exportCfg.fps);
 
     $('veExpW').value = exportCfg.w || nat.w;
     $('veExpH').value = exportCfg.h || nat.h;
@@ -2740,6 +4097,10 @@
     $('veExpCrfVal').value = exportCfg.crf;
     $('veExpAudioBitrate').value = String(exportCfg.audioBitrate);
     $('veExpFormat').value = exportCfg.format;
+
+    /* 名称：默认填一个带时间戳的名字，用户可改 */
+    if ($('veExpName')) $('veExpName').value = _defaultExportName();
+    _refreshNamePreview();
 
     /* 码率下拉 */
     const vbSel = $('veExpVideoBitrate');
@@ -2796,6 +4157,129 @@
       if (h > 0) {
         $('veExpW').value = Math.max(2, Math.round(h * ratio / 2) * 2);
       }
+    }
+  }
+
+  /** 把当前帧率反映到主工具栏的下拉框（含自定义输入框显隐） */
+  function syncFpsControlUI() {
+    const sel = $('veFpsSelect');
+    const custom = $('veFpsCustom');
+    if (!sel) return;
+
+    if (custom) custom.style.display = 'none';
+
+    /* 跟随源模式：下拉停在「跟随源」，不显示自定义输入框 */
+    if (_fpsFollowSource) {
+      sel.value = 'source';
+      return;
+    }
+
+    const fps = getExportFps();
+    /* 是预设值就选中它，否则切到「自定义」并填数 */
+    const hasOption = [...sel.options].some((o) => o.value === String(fps) && o.value !== 'source');
+    if (hasOption) {
+      sel.value = String(fps);
+    } else {
+      sel.value = 'custom';
+      if (custom) {
+        custom.style.display = '';
+        custom.value = fps;
+      }
+    }
+  }
+
+  /** 应用一个固定帧率：写入 exportCfg、刷新时间轴帧号、同步界面 */
+  function applyExportFps(v) {
+    const n = Math.round(Number(v));
+    if (!isFinite(n) || n < 1 || n > 120) return false;
+    _fpsFollowSource = false;
+    exportCfg.fpsMode = 'fixed';
+    exportCfg.fps = n;
+    setExportFps(n);              // 时间轴帧号立刻重算
+    syncFpsControlUI();
+    return true;
+  }
+  window.__veApplyFps = applyExportFps;
+
+  /* ============================================================
+   *  主工具栏：导出帧率下拉框
+   * ------------------------------------------------------------
+   * 放在缩放滑块旁边而不是导出弹窗里：
+   *   帧率直接决定「第 xxx 帧」的换算，用户改动时应当立刻
+   *   在时间轴上看到帧号变化，而不是等导出完才发现对不上。
+   *
+   * 选项：跟随源 / 24 / 25 / 30 / 50 / 60 / 自定义…
+   *   「跟随源」用源视频自身的帧率，是最省心的默认值：
+   *   导出帧率高于源帧率不会提升画质，只会多出一堆重复帧。
+   * ============================================================ */
+  function initFpsControl() {
+    const sel = $('veFpsSelect');
+    const custom = $('veFpsCustom');
+    if (!sel) return;
+
+    /* 恢复上次的选择：模式 + 数值 */
+    try {
+      const prefs = loadExportPrefs();
+      _fpsFollowSource = (prefs.fpsMode || 'source') !== 'fixed';
+      const v = Number(prefs.fps);
+      if (isFinite(v) && v >= 1 && v <= 120) exportCfg.fps = Math.round(v);
+    } catch (e) {
+      _fpsFollowSource = true;
+    }
+
+    if (_fpsFollowSource) {
+      applyFollowSourceFps();     // 有源帧率就用源帧率，没有先给 24
+    } else {
+      setExportFps(exportCfg.fps);
+      syncFpsControlUI();
+    }
+
+    sel.addEventListener('change', () => {
+      const v = sel.value;
+
+      /* 跟随源：清除固定值，按源帧率重新套用 */
+      if (v === 'source') {
+        _fpsFollowSource = true;
+        exportCfg.fpsMode = 'source';
+        applyFollowSourceFps();
+        return;
+      }
+
+      if (v === 'custom') {
+        _fpsFollowSource = false;
+        exportCfg.fpsMode = 'fixed';
+        if (custom) {
+          custom.style.display = '';
+          custom.value = exportCfg.fps || getExportFps() || 24;
+          custom.focus();
+          custom.select();
+        }
+        return;
+      }
+      applyExportFps(v);
+    });
+
+    if (custom) {
+      custom.addEventListener('input', () => {
+        const n = Number(custom.value);
+        /* 打一半（如输 120 时先出现 1）不急着应用，合法才生效；
+           越界或为空时保持原值，等 blur 再收敛 */
+        if (isFinite(n) && n >= 1 && n <= 120) {
+          _fpsFollowSource = false;
+          exportCfg.fpsMode = 'fixed';
+          exportCfg.fps = Math.round(n);
+          setExportFps(exportCfg.fps);
+        }
+      });
+      custom.addEventListener('blur', () => {
+        const n = Number(custom.value);
+        if (!isFinite(n) || n < 1 || n > 120) {
+          custom.value = exportCfg.fps || 24;   // 收敛回合法值
+          if (custom.value) applyExportFps(custom.value);
+        } else {
+          applyExportFps(n);
+        }
+      });
     }
   }
 
@@ -2889,8 +4373,15 @@
       exportCfg.audioBitrate = Number(e.target.value);
       refreshEstimate();
     });
+    /* 视频名称：实时预览最终文件名 */
+    if ($('veExpName')) {
+      $('veExpName').addEventListener('input', _refreshNamePreview);
+      $('veExpName').addEventListener('change', _refreshNamePreview);
+    }
+
     $('veExpFormat').addEventListener('change', (e) => {
       exportCfg.format = e.target.value;
+    _refreshNamePreview();
     });
 
     /* 选择保存目录 */
@@ -2976,7 +4467,7 @@
 
   /* ---- 执行导出 ---- */
   async function runExport() {
-    if (state.busy) return;
+    if (isBusy()) { rejectWhileBusy(); return; }
     if (state.seq.length === 0) { toast('序列为空', 'error'); return; }
 
     setBusy(true);
@@ -3010,9 +4501,54 @@
   }
 
   /** 下载到用户选的目录；不支持或不授权则退回普通下载 */
+  /* ============================================================
+   *  导出文件名
+   * ------------------------------------------------------------
+   * 面板里可以手动填写；留空或只填了空白就退回默认名。
+   * 会剔除 Windows 文件名不允许的字符，避免写盘失败。
+   * ============================================================ */
+  function _defaultExportName() {
+    const d = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    return '视频_' + d.getFullYear()
+      + pad(d.getMonth() + 1) + pad(d.getDate()) + '_'
+      + pad(d.getHours()) + pad(d.getMinutes()) + pad(d.getSeconds());
+  }
+
+  function _sanitizeName(raw) {
+    if (!raw) return '';
+    let n = String(raw).trim();
+    // 去掉扩展名（用户可能顺手带上 .mp4）
+    n = n.replace(/\.(mp4|mkv|webm|mov|avi)$/i, '');
+    // 去掉 Windows 非法字符
+    n = n.replace(/[\\/:*?"<>|]/g, '');
+    // 去掉首尾空白与点
+    n = n.replace(/^[\s.]+|[\s.]+$/g, '');
+    return n.slice(0, 80);
+  }
+
+  function _exportFilename() {
+    const el = $('veExpName');
+    const raw = el ? el.value : '';
+    const clean = _sanitizeName(raw);
+    return clean || _defaultExportName();
+  }
+
+  /* 名称预览 + 扩展名同步 */
+  function _refreshNamePreview() {
+    const preview = $('veExpNamePreview');
+    const extEl = $('veExpNameExt');
+    if (!preview) return;
+    const ext = (exportCfg && exportCfg.format === 'mkv') ? 'mkv' : 'mp4';
+    if (extEl) extEl.textContent = '.' + ext;
+    preview.textContent = _exportFilename() + '.' + ext;
+  }
+
   async function downloadToTarget(data) {
     const ext = exportCfg.format === 'mkv' ? 'mkv' : 'mp4';
-    const fname = 'bluebox_' + new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-') + '.' + ext;
+    /* 文件名：用面板里填的名字，为空则退回默认 */
+    const _customName = _exportFilename();
+    const fname = _customName + '.' + ext;
     const url = state.lastUrl;
 
     /* 尝试写入用户选定目录 */
@@ -3098,6 +4634,57 @@
       else toast('先选中片段', 'error');
     });
     $('veSnapshotBtn').addEventListener('click', captureCurrentFrame);
+
+    /* ============================================================
+     *  素材箱：全局交互
+     * ------------------------------------------------------------
+     *  · 点击空白处收起右键菜单
+     *  · Delete / Backspace 删除当前选中的素材
+     * ============================================================ */
+    document.addEventListener('click', () => { hideBinContextMenu(); });
+    document.addEventListener('contextmenu', (e) => {
+      /* 点在其他地方就收起菜单 */
+      if (_binMenuEl && !_binMenuEl.contains(e.target)) hideBinContextMenu();
+    });
+    window.addEventListener('scroll', hideBinContextMenu, true);
+    
+    document.addEventListener('keydown', (e) => {
+      /* 输入框里按 Delete 是正常删字符，不能拦截 */
+      const tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : '';
+      if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+      if (e.target && e.target.isContentEditable) return;
+
+      if ((e.key === 'Delete' || e.key === 'Backspace') && state.selectedBinId) {
+        /* ★ 这里不再用「时间轴有选中就让位」来判断 ——
+           ------------------------------------------------------------
+           那样会出问题：点素材前时间轴若有残留选中，Delete 会被
+           时间轴抢走，表现为「先删时间轴、再按一次才删素材」。
+           正确做法是让两种选中【互斥】：
+             · 点素材 → 清 selectedUid（见 renderBin 里的 click 处理）
+             · 点时间轴 → 清 selectedBinId（见 initTimelineInteractions）
+           既然互斥成立，这里只需看 selectedBinId 即可，语义最直接。 */
+        e.preventDefault();
+        removeBinItem(state.selectedBinId);
+      }
+    });
+    
+    $('veLastFrameBtn').addEventListener('click', captureLastFrame);
+
+    /* 简易插帧：调用 ComfyUI 官方插帧工作流 */
+    if ($('veInterpBtn')) {
+      $('veInterpBtn').addEventListener('click', runSimpleInterpolation);
+      /* 模型列表来自后端扫描 ComfyUI/models/frame_interpolation */
+      loadInterpModels();
+      /* 倍率限制在 2~8：失焦时收敛非法值 */
+      const mulEl = $('veInterpMul');
+      if (mulEl) {
+        mulEl.addEventListener('blur', () => {
+          let v = parseInt(mulEl.value, 10);
+          if (!isFinite(v)) v = 2;
+          mulEl.value = Math.max(2, Math.min(8, v));
+        });
+      }
+    }
     $('veClearSeqBtn').addEventListener('click', () => {
       if (state.seq.length > 0) pushUndo();
       state.seq = [];
@@ -3164,6 +4751,8 @@
     initTimelineInteractions();
     initCustomScrollbar();
     initPreviewZoom();
+    initFpsControl();      // ★ 主工具栏帧率下拉框（要在 renderAll 之前初始化，
+                           //   这样首次渲染的帧号就用上了恢复后的帧率）
     initExportModal();
     renderAll();
 

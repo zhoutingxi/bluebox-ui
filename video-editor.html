@@ -103,6 +103,15 @@ html, body {
 }
 .ve-bin-item:hover { border-color: var(--accent-border); background: #313131; }
 .ve-bin-item:active { cursor: grabbing; }
+.ve-bin-item.selected {
+  border-color: var(--accent-color, #007aff);
+  background: rgba(0, 122, 255, 0.12);
+  box-shadow: inset 0 0 0 1px var(--accent-color, #007aff);
+}
+.ve-bin-item.selected .ve-bin-name {
+  color: var(--text-main);
+  font-weight: 600;
+}
 .ve-bin-thumb {
   width: 56px; height: 42px; flex-shrink: 0;
   border-radius: 4px; overflow: hidden; background: #111;
@@ -225,12 +234,30 @@ html, body {
   border-top: 1px solid var(--border-soft);
   flex-shrink: 0;
   min-width: 0;
-  overflow: hidden;      /* 窗口很窄时不让内容撑破布局 */
+  /* ★ 改为横向滚动而不是压缩内容：
+     窗口很窄时，宁可让工具栏出现横向滚动，
+     也不要让控件被压扁/挤动。
+     下面所有子元素都是 flex-shrink:0，配合这里的 overflow-x:auto，
+     任何宽度下都不会发生「元素互相推挤」的抖动。 */
+  overflow-x: auto;
+  overflow-y: hidden;
 }
-/* 按钮和标签不压缩，保证始终可点 */
+.ve-transport::-webkit-scrollbar { height: 0; display: none; }
+/* 按钮和标签不压缩，保证始终可点。
+   ★ 这里必须把所有「宽度会随内容变化」的元素都列进来：
+     .ve-framecode（帧号位数会变：1 → 120 → 1200）
+     .ve-fps-select / .ve-fps-custom（帧率下拉与自定义输入）
+   它们如果允许收缩，在空间紧张时会被反复挤压，
+   文字一宽一窄就把后面整行（缩放滑块、适应按钮、音量）
+   推来推去 —— 这就是「整个工具栏都在抖」的原因。 */
 .ve-transport > button,
 .ve-transport > .ve-timecode,
-.ve-transport > .ve-zoom-label {
+.ve-transport > .ve-zoom-label,
+.ve-transport > .ve-icon-label,
+.ve-transport > .ve-framecode,
+.ve-transport > .ve-fps-select,
+.ve-transport > .ve-fps-custom,
+.ve-transport > input[type="range"] {
   flex-shrink: 0;
 }
 /* 缩放滑块：优先压缩它 */
@@ -252,6 +279,31 @@ html, body {
   border: 1px solid var(--border-soft);
 }
 .ve-timecode .dim { color: var(--text-ghost); }
+
+/* ---------- 当前帧显示 ----------
+   紧跟在时间码后面，样式上比时间码弱一档：
+   时间码是主信息，帧号是辅助定位信息。
+   等宽字体 + tabular-nums 保证数字左右跳动时不抖。
+
+   ★ 还给了固定最小宽度：
+     「第 1 / 1 帧」和「第 1200 / 2400 帧」字符数不同，
+     若宽度随内容变化，播放/拖动时每跨一次位数就会把
+     后面的缩放滑块、音量等整体推一下 —— 看起来整行都在抖。
+     定宽之后长度不变，布局彻底稳定。 */
+.ve-framecode {
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 12.5px;
+  color: var(--text-soft);
+  font-variant-numeric: tabular-nums;
+  background: var(--bg-input);
+  padding: 3px 8px;
+  border-radius: 4px;
+  border: 1px solid var(--border-soft);
+  white-space: nowrap;
+  user-select: none;
+  min-width: 96px;          /* 容得下「第 1200 / 2400 帧」 */
+  text-align: center;       /* 定宽后居中对齐，视觉更稳 */
+}
 
 /* ---------- 时间轴 ---------- */
 /* ============================================================
@@ -277,7 +329,87 @@ html, body {
   flex-shrink: 0;
 }
 .ve-tl-toolbar .ve-spacer { flex: 1; }
-.ve-zoom-label { font-size: 11.5px; color: var(--text-soft); }
+/* ---------- 插帧倍率与模型选择 ----------
+   与工具栏其他控件同高同风格；均定宽，避免内容变化推动整行。 */
+.ve-interp-num,
+.ve-interp-model {
+  height: 26px;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 1px solid var(--border-soft);
+  background: var(--bg-input);
+  color: var(--text-main);
+  font-size: 12px;
+  outline: none;
+  flex-shrink: 0;
+}
+.ve-interp-num { width: 52px; cursor: text; text-align: center; }
+.ve-interp-model { width: 168px; cursor: pointer; }
+.ve-interp-num:hover,
+.ve-interp-model:hover { border-color: var(--accent); }
+.ve-interp-num:focus,
+.ve-interp-model:focus { border-color: var(--accent); }
+
+/* 「帧率」「×」这类短标签：只给字号颜色，宽度随内容固定不变。
+   与 .ve-zoom-label 分开是因为后者需要定宽（数字位数会变）。 */
+.ve-icon-label {
+  font-size: 11.5px;
+  color: var(--text-soft);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* ============================================================
+   缩放数值标签
+   ------------------------------------------------------------
+   ★ 必须定宽！文字是「缩放 80px/s」「缩放 1200px/s」，
+     位数会随缩放变化（2 → 80 → 1200 → 3000）。
+     如果让宽度随文字自然伸缩，每跨一次位数就会把右边的
+     缩放滑块、适应按钮、音量整体推一下 —— 这正是「整行抖动」的来源。
+     用等宽字体 + tabular-nums + 固定 min-width，
+     无论数字几位，占位恒定，后面元素自然纹丝不动。 */
+.ve-zoom-label {
+  font-size: 11.5px;
+  color: var(--text-soft);
+  font-family: ui-monospace, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  min-width: 92px;       /* 容得下「缩放 3000px/s」 */
+  text-align: right;     /* 右对齐，紧贴右侧的滑块 */
+  flex-shrink: 0;
+}
+
+/* ---------- 主工具栏：帧率下拉 ----------
+   与旁边 .ve-btn.icon 的高度、圆角、边框保持一致，
+   避免工具栏上出现一个明显「外来」的控件。 */
+.ve-fps-select,
+.ve-fps-custom {
+  height: 26px;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 1px solid var(--border-soft);
+  background: var(--bg-input);
+  color: var(--text-main);
+  font-size: 12px;
+  cursor: pointer;
+  outline: none;
+  flex-shrink: 0;
+}
+/* ★ 下拉定宽：选项文字长短不一（「跟随源」/「24 fps」/「自定义…」），
+   自然宽度会跟着变，切换时会推动旁边元素。
+   按最长的「跟随源」留足宽度，无论选哪一项，占位恒定。 */
+.ve-fps-select {
+  width: 92px;
+}
+.ve-fps-select:hover,
+.ve-fps-custom:hover { border-color: var(--accent); }
+.ve-fps-select:focus,
+.ve-fps-custom:focus { border-color: var(--accent); }
+/* 自定义数字输入框窄一点，和下拉并排不挤 */
+.ve-fps-custom {
+  width: 56px;
+  cursor: text;
+  flex: 0 0 56px;
+}
 
 /* ============================================================
    时间轴滚动区（隐藏原生滚动条，改用自定义的）
@@ -291,7 +423,7 @@ html, body {
 /* 滚动区高度 = 刻度尺 + 轨道，不多占空间 */
 .ve-tl-scroll {
   flex: 0 0 auto;
-  height: calc(32px + 76px);   /* 刻度尺 + 轨道 */
+  height: calc(46px + 76px);   /* 刻度尺(46) + 轨道(76)，刻度尺加高以分离秒/帧刻度 */
   overflow-x: auto;
   overflow-y: hidden;
   position: relative;
@@ -392,26 +524,98 @@ html, body {
   cursor: grabbing;
 }
 
+/* 说明：滚动条常驻（不再 display:none），
+   滑块宽度统一用「轨道宽 × 可视比例」一条公式计算，
+   放得下时自然铺满整条轨道。
+   这里刻意【不用】任何 .no-scroll 之类的外观切换 ——
+   两套阈值规则会在临界点互相横跳，导致滑块忽长忽短、忽明忽暗。 */
+
 .ve-tl-inner { position: relative; height: 100%; min-width: 100%; }
 
 /* 时间刻度尺 */
+/* ============================================================
+   时间刻度尺（上下两层：秒刻度 / 帧刻度）
+   ------------------------------------------------------------
+   原来是 32px 一条，秒刻度文字垂直居中占了整条，
+   帧刻度又从底部往上画，两者必然会撞在一起。
+
+   现在加高到 46px，并明确分层：
+     · 上 22px  —— 秒刻度：竖线贯穿这个区域，文字贴着顶部
+     · 下 24px  —— 帧刻度：细线和主帧线都画在这一段，帧号文字在底部
+   这样两种刻度各占一段纵向空间，互不遮挡，
+   而且「秒 = 大尺度在上，帧 = 小尺度在下」也符合从粗到细的阅读顺序。
+   ============================================================ */
 .ve-ruler {
-  height: 32px; position: sticky; top: 0; z-index: 6;
+  height: 46px; position: sticky; top: 0; z-index: 6;
   background: #232323;
   border-bottom: 1px solid var(--border-soft);
   cursor: pointer;
 }
+/* 秒刻度：竖线从顶画到分界线（22px），文字放在顶部 */
 .ve-ruler-tick {
-  position: absolute; top: 0; bottom: 0;
+  position: absolute; top: 0;
+  height: 22px;
   border-left: 1px solid rgba(255, 255, 255, 0.12);
   font-size: 13.5px;
   font-weight: 500;
   color: rgba(255, 255, 255, 0.82);
   padding-left: 4px;
-  line-height: 32px;
+  line-height: 21px;
   pointer-events: none;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
+}
+
+/* ============================================================
+   帧刻度（缩放到足够大时出现）
+   ------------------------------------------------------------
+   秒刻度用白色细线，帧刻度用强调色（蓝），两者层级分明：
+     · 秒刻度 = 大尺度参照，始终存在；
+     · 帧刻度 = 小尺度精修，只在帧间距 >= 5px 时才画。
+   主帧线（major）加粗加亮并带帧号文字，
+   作为「能读数的基准点」；其余帧线只画细线，用来对齐边界。
+
+   ★ 帧线从刻度尺底部往上画（bottom:0，高度小于整条），
+     而不是像秒刻度那样贯穿整条 —— 这样秒刻度仍然清晰可见，
+     帧刻度作为「下半部分的刻度尺」叠加，杂乱感最小。
+   ============================================================ */
+.ve-frame-tick {
+  position: absolute;
+  bottom: 0;                 /* 贴底：落在下半段，与上方的秒刻度分开 */
+  width: 1px;
+  height: 10px;
+  background: rgba(77, 166, 255, 0.45);
+  pointer-events: none;
+}
+
+/* 主帧线：更粗、更亮、更高，并在右侧标出帧号
+   ------------------------------------------------------------
+   结构：元素本身只负责「竖线」（宽 2px）；
+   帧号文字用 ::after 绝对定位挂在右边，不参与线的尺寸计算，
+   否则文字会把元素撑宽、把线拉歪。
+
+   高度 18px：只在刻度尺下半段露出，不再向上探入秒刻度区域。
+   （之前 26px 会伸到秒刻度文字旁边，显得过长了。） */
+.ve-frame-tick.major {
+  width: 2px;
+  height: 18px;
+  background: var(--accent);
+  box-shadow: 0 0 4px rgba(77, 166, 255, 0.75);
+}
+
+/* 帧号文字：贴在竖线右侧、靠近底部，和竖线在同一视觉组里 */
+.ve-frame-tick.major::after {
+  content: attr(data-label);
+  position: absolute;
+  left: 5px;
+  bottom: 1px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--accent);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6);
 }
 
 /* 轨道 */
@@ -525,21 +729,51 @@ html, body {
 .ve-clip-handle.right { right: 0; border-radius: 0 4px 4px 0; }
 
 /* 播放头 */
+/* 播放头
+   ------------------------------------------------------------
+   ★ 可拖动性必须靠【元素本体】保证，不能只依赖伪元素。
+     之前用 pointer-events:none，鼠标完全穿透，拖不动；
+     改用 ::before/::after 扩热区，但伪元素会被父级
+     overflow 裁掉、或被 z-index:-1 压到背后，点击照样落空。
+
+   现在直接做成一个【14px 宽的透明容器】：
+     · 视觉上的 2px 红线由 ::after 绘制并居中
+     · 容器本身 14px 宽，天然就是可点击热区
+     这样不依赖任何伪元素的命中，最稳。 */
 .ve-playhead {
-  position: absolute; top: 0; bottom: 0; width: 2px;
-  background: #ff4d4d;
-  pointer-events: none;
+  position: absolute; top: 0; bottom: 0;
+  width: 14px;               /* 实际命中宽度 */
+  margin-left: -6px;         /* 让 14px 以原来的线位为中心 */
   z-index: 20;
-  box-shadow: 0 0 6px rgba(255, 77, 77, 0.7);
+  pointer-events: auto;
+  cursor: ew-resize;
+  background: transparent;
 }
-.ve-playhead::before {
-  content: ""; position: absolute; top: 0; left: -6px;
-  width: 14px; height: 10px;
+/* 红色竖线：画在容器正中 */
+.ve-playhead::after {
+  content: "";
+  position: absolute;
+  top: 0; bottom: 0;
+  left: 50%;
+  width: 2px;
+  margin-left: -1px;
   background: #ff4d4d;
-  clip-path: polygon(0 0, 100% 0, 50% 100%);
+  box-shadow: 0 0 6px rgba(255, 77, 77, 0.7);
+  pointer-events: none;
+}
+/* 顶部把手：提示这里能抓 */
+.ve-playhead::before {
+  content: "";
+  position: absolute;
+  top: 0; left: 50%;
+  transform: translateX(-50%);
+  width: 11px; height: 11px;
+  background: #ff4d4d;
+  border-radius: 2px;
+  box-shadow: 0 1px 4px rgba(0,0,0,.45);
+  pointer-events: none;
 }
 
-/* 右：属性面板 */
 .ve-props {
   width: 288px; flex-shrink: 0;
   background: var(--bg-panel);
@@ -787,6 +1021,7 @@ button.ve-btn:not(.icon) {
   gap: 8px;
 }
 .ve-field-row input[type="number"],
+.ve-field-row input[type="text"],
 .ve-field-row select {
   flex: 1;
   min-width: 0;
@@ -896,6 +1131,7 @@ button.ve-btn:not(.icon) {
   z-index: 500; opacity: 0; transition: opacity .2s; pointer-events: none;
 }
 .ve-toast.show { opacity: 1; }
+
 </style>
 </head>
 <body>
@@ -938,10 +1174,38 @@ button.ve-btn:not(.icon) {
         <button class="ve-btn icon" id="vePlayBtn" title="播放 / 暂停"><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide"><polygon points="6 3 20 12 6 21 6 3"/></svg></button>
         <button class="ve-btn icon" id="veToStartBtn" title="回到开头"><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide"><polygon points="19 20 9 12 19 4 19 20"/><line x1="5" y1="19" x2="5" y2="5"/></svg></button>
         <span class="ve-timecode"><span id="veCurTime">00:00.00</span><span class="dim"> / </span><span id="veTotalTime">00:00.00</span></span>
+        <!-- ★ 当前帧：播放/拖动时按同一个换算粗略跟随，停下来时精确到帧 -->
+        <span class="ve-framecode" id="veFrameInfo">第 1 帧</span>
+        <!-- ★ 导出帧率：紧跟帧数显示，两者是同一组关联信息。
+             放在缩放滑块旁边（右侧）时，窗口最大化会被拉开很远，
+             看不出「帧率变了帧数才跟着变」的关系。
+             做成下拉，兼顾常见值与自定义。
+             「跟随源」= 用源视频自身帧率，避免导出帧率高于源帧率
+             白白产生重复帧、白白增大体积。 -->
+        <span class="ve-icon-label" title="成片帧率；时间轴帧号按此计算">导出帧率</span>
+        <select id="veFpsSelect" class="ve-fps-select" title="导出帧率（影响成片与帧号显示）">
+          <option value="source">跟随源</option>
+          <option value="24">24 fps</option>
+          <option value="25">25 fps</option>
+          <option value="30">30 fps</option>
+          <option value="50">50 fps</option>
+          <option value="60">60 fps</option>
+          <option value="custom">自定义…</option>
+        </select>
+        <input type="number" id="veFpsCustom" class="ve-fps-custom" min="1" max="120" step="1"
+               value="24" title="自定义帧率（1~120）" style="display:none;" />
         <span class="ve-spacer" style="flex:1"></span>
         <span class="ve-zoom-label" id="veZoomLabel">缩放 80px/s</span>
-        <input type="range" id="veZoom" min="2" max="800" step="1" value="80" style="flex:0 1 260px;min-width:90px;accent-color:var(--accent);" />
-        <button class="ve-btn icon" id="veFitBtn" title="自动缩放到刚好显示整个序列"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide"><path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/></svg></button>
+        <!-- 缩放上限 3000px/s：60fps 下也能拉到 50px/帧，
+             足够做逐帧精修（帧刻度在帧间距 >=5px 时自动出现） -->
+        <input type="range" id="veZoom" min="2" max="3000" step="1" value="80" style="flex:0 1 260px;min-width:90px;accent-color:var(--accent);" />
+        <!-- ★ 图标从「四角扩展框」换成「左右双向箭头 + 两端竖线」
+             原来的四角框是通用全屏图标，放在缩放滑块旁边极易被当成全屏。
+             现在表达的是「时间轴横向拉伸到刚好铺满」：
+               · 两端竖线 = 时间轴的首尾边界
+               · 中间双向箭头 = 在这段范围内横向缩放
+             语义只作用于水平方向，和「全屏」彻底区分开。 -->
+        <button class="ve-btn icon" id="veFitBtn" title="缩放时间轴以显示整个序列（适应长度）"><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide"><line x1="3" y1="5" x2="3" y2="19"/><line x1="21" y1="5" x2="21" y2="19"/><path d="M7 12h10"/><path d="M10 9l-3 3 3 3"/><path d="M14 9l3 3-3 3"/></svg></button>
         <span style="width:1px;height:18px;background:var(--border-soft);margin:0 2px;"></span>
         <button class="ve-btn icon" id="veMuteBtn" title="预览静音/取消静音"><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg></button>
         <input type="range" id="veVolume" min="0" max="100" step="1" value="100" title="预览音量" style="flex:0 1 90px;min-width:55px;accent-color:var(--accent);" />
@@ -962,8 +1226,39 @@ button.ve-btn:not(.icon) {
             </svg>
             截图
           </button>
+
+          <button class="ve-btn" id="veLastFrameBtn" title="截取整个时间轴的最后一帧，存入图库（可用作下一段的尾帧参考）">
+            <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="2" y="4" width="20" height="16" rx="2"/>
+              <path d="M7 4v16"/>
+              <path d="M17 4v16"/>
+              <path d="m10 9 4 3-4 3z" fill="currentColor" stroke="none"/>
+            </svg>
+            截取尾帧
+          </button>
+
+          <!-- ★ 简易插帧：把时间轴整段按当前「导出帧率」重新生成，
+               在源帧之间合成中间帧，让画面更顺滑。
+               纯 numpy 实现（不依赖 ffmpeg CLI / AI 模型），两档质量可选。 -->
+          <button class="ve-btn" id="veInterpBtn" title="调用 ComfyUI 官方插帧工作流，在源帧之间合成中间帧">
+            <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 6h4v12H4z"/>
+              <path d="M16 6h4v12h-4z"/>
+              <path d="M9 12h6"/>
+              <path d="m12 9 3 3-3 3"/>
+              <path d="M10 9l-3 3 3 3" opacity="0.5"/>
+            </svg>
+            简易插帧
+          </button>
+          <!-- 插帧倍率：2~8 倍（与后端 FrameInterpolate 的 multiplier 对应） -->
+          <span class="ve-icon-label" title="插帧倍数：新帧数 = 原帧数 × 倍数">×</span>
+          <input type="number" id="veInterpMul" class="ve-interp-num" min="2" max="8" step="1" value="2"
+                 title="插帧倍数（2~8）" />
+          <!-- 模型选择：读取 ComfyUI/models/frame_interpolation 下的文件 -->
+          <select id="veInterpModel" class="ve-interp-model" title="插帧模型（来自 ComfyUI/models/frame_interpolation）">
+            <option value="">读取中…</option>
+          </select>
           <span class="ve-spacer"></span>
-          <span class="ve-zoom-label" id="veSeqInfo">0 个片段</span>
           <button class="ve-btn" id="veClearSeqBtn"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide"><path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21"/><path d="M22 21H7"/><path d="m5 11 9 9"/></svg> 清空序列</button>
         </div>
         <div class="ve-tl-scroll" id="veTlScroll">
@@ -1003,6 +1298,19 @@ button.ve-btn:not(.icon) {
 
     <div class="ve-modal-body">
 
+      <!-- 视频名称 -->
+            <div class="ve-field">
+              <label class="ve-field-label">视频名称</label>
+              <div class="ve-field-row">
+                <input type="text" id="veExpName" maxlength="80"
+                       placeholder="输入视频名称（不含扩展名）" />
+                <span id="veExpNameExt" style="flex-shrink:0;color:var(--text-ghost);font-size:12.5px;">.mp4</span>
+              </div>
+              <div style="font-size:11.5px;color:var(--text-ghost);margin-top:5px;">
+                实际保存为：<span id="veExpNamePreview" style="color:var(--text-secondary);">—</span>
+              </div>
+            </div>
+      
       <!-- 分辨率 -->
       <div class="ve-field">
         <label class="ve-field-label">分辨率</label>
@@ -1025,6 +1333,9 @@ button.ve-btn:not(.icon) {
           等比缩放，多余区域补黑边（不会拉伸变形）
         </div>
       </div>
+
+      <!-- 导出帧率已移到主界面时间轴工具栏（缩放滑块左侧），
+           在那里改动能即时看到帧号变化，比埋在导出弹窗里直观。 -->
 
       <!-- 视频码率 -->
       <div class="ve-field">
