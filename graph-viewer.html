@@ -4575,30 +4575,71 @@ function extractNodeSlots(node) {
     }
 
     // ==== autogrow 展开逻辑 ====
+    /*
+     * COMFY_AUTOGROW_V3 是【动态端口】：
+     * object_info 里只有一个键（ref_images），
+     * 实际连线时前端展开成 ref_images.<槽位名>_<序号>。
+     *
+     * ★ 不能硬编码后缀
+     *   ------------------------------------------------------------
+     *   早期写死 slot.name + '.image_'，只对名叫 image 的槽有效。
+     *   实际（MiniMax H3 参考转视频）键名是：
+     *     ref_images.ref_image_0
+     *     ref_images.ref_image_1
+     *   后缀是 ref_image_，序号【从 0 开始】。
+     *   一条都匹配不到 → 只渲染一个空槽 →
+     *   所有连线挤在同一个端口上。
+     *
+     * 现在：按「父键 + .」前缀通配，从键尾取数字当序号，
+     * 不假设后缀名，也不假设起始值。 */
     const expandedInputSlots = [];
     for (const slot of inputSlots) {
         if (typeof slot.type === 'string' && slot.type.startsWith('COMFY_AUTOGROW_')) {
-            const prefix = slot.name + '.image_';
-            const connectedSet = new Set();
-            if (node.inputs && typeof node.inputs === 'object') {
+            const dotPrefix = slot.name + '.';
+            const usedByIndex = new Map();   // 序号 -> 完整键名
+            let templateSuffix = null;       // 已用键的后缀模板，如 ref_image_0
+            let minIdx = Infinity;
+    
+            if (node.inputs && typeof node.inputs === 'object' && !Array.isArray(node.inputs)) {
                 for (const k in node.inputs) {
-                    if (k.startsWith(prefix)) {
-                        const n = parseInt(k.slice(prefix.length), 10);
-                        if (isNaN(n)) continue;
-                        if (Array.isArray(node.inputs[k])) connectedSet.add(n);
-                    }
+                    if (!k.startsWith(dotPrefix)) continue;
+                    const v = node.inputs[k];
+                    if (!Array.isArray(v) || v.length < 2) continue;   // 只认有连线的
+                    const m = /_(\d+)$/.exec(k);
+                    if (!m) continue;
+                    const idx = parseInt(m[1], 10);
+                    if (isNaN(idx)) continue;
+                    usedByIndex.set(idx, k);
+                    if (templateSuffix === null) templateSuffix = k.slice(dotPrefix.length);
+                    if (idx < minIdx) minIdx = idx;
                 }
             }
-            let maxConnectedN = 0;
-            for (const n of connectedSet) { if (n > maxConnectedN) maxConnectedN = n; }
-            const lastIndex = maxConnectedN + 1;
+    
+            // 起始序号：真实数据从 0 就开始，就跟着从 0；否则从 1
+            const baseIndex = (minIdx === 0) ? 0 : (usedByIndex.size > 0 ? minIdx : 0);
+    
+            // 空槽的后缀：沿用已用键的写法（ref_image_），没有则退回 image_
+            let emptyPrefix = 'image_';
+            if (templateSuffix) {
+                const tm = /^(.*_)\d+$/.exec(templateSuffix);
+                if (tm) emptyPrefix = tm[1];
+            }
+    
+            let maxUsed = baseIndex - 1;
+            for (const n of usedByIndex.keys()) { if (n > maxUsed) maxUsed = n; }
+            const lastIndex = maxUsed + 1;   // 多给一个空槽，方便继续连
+    
             const displayType = _normalizeType(slot.type);
-            for (let n = 1; n <= lastIndex; n++) {
-                const isUsed = connectedSet.has(n);
+            for (let n = baseIndex; n <= lastIndex; n++) {
+                const usedKey = usedByIndex.get(n);
                 expandedInputSlots.push({
-                    name: slot.name + '.image_' + n, baseName: slot.name, type: displayType,
-                    isAutogrowSlot: true, autogrowIndex: n, autogrowBaseKey: slot.name,
-                    isAutogrowEmpty: !isUsed,
+                    name: usedKey || (dotPrefix + emptyPrefix + n),
+                    baseName: slot.name,
+                    type: displayType,
+                    isAutogrowSlot: true,
+                    autogrowIndex: n,
+                    autogrowBaseKey: slot.name,
+                    isAutogrowEmpty: !usedKey,
                 });
             }
         } else {
@@ -5273,7 +5314,7 @@ function extractConnections(workflowData) {
                     let portName = key;
                     let arrayIndex = undefined;
                     let portSlotKey = key;
-                    const m = key.match(/^(.+)\.image_(\d+)$/);
+                    const m = key.match(/^(.+)\.(?:[a-zA-Z_]+_)?(\d+)$/);
                     if (m) {
                         portName = m[1];
                         arrayIndex = parseInt(m[2], 10) - 1;
@@ -5498,8 +5539,8 @@ function _pruneAutogrowEmptySlots(wf) {
         if (!node || !node.inputs) continue;
         const prefixes = new Set();
         for (const k in node.inputs) {
-            const m = k.match(/^(.+)\.image_\d+$/);
-            if (m) prefixes.add(m[1] + '.image_');
+            const m = k.match(/^(.+)\.(?:[a-zA-Z_]+_)?(\d+)$/);   // 通用：父键.<任意前缀>_<序号>
+            if (m) prefixes.add(m[1] + '.');   // 只保留「父键.」前缀，不假设后缀
         }
         for (const prefix of prefixes) {
             const connectedSet = new Set();
@@ -8510,8 +8551,7 @@ function getSmartPortAt(sx, sy, filterSide, dragFromType, excludeNodeId) {
                         occupied = edges.some(ed =>
                             ed.to === n.id &&
                             (ed._portSlotKey === slot.name ||
-                             (ed.portName === baseKey && ed._arrayIndex === (slot.autogrowIndex - 1)))
-                        );
+                             ed._arrayIndex === slot.autogrowIndex));
                     } else {
                         occupied = edges.some(ed => ed.to === n.id && ed.portName === slot.name);
                     }
@@ -9108,6 +9148,43 @@ function getEdgeAt(sx, sy) {
     return null;
 }
 
+/* ============================================================
+ *  autogrow 键名辅助
+ * ------------------------------------------------------------
+ * 动态端口的键名格式是：<父键>.<槽位名>_<序号>，例如
+ *   ref_images.ref_image_0
+ *   ref_images.ref_image_1
+ *
+ * 槽位名（ref_image）**不是固定的**，不同节点不一样，
+ * 序号起点也不固定（实测从 0 开始）。
+ * 所以一律从现有键名里「学」后缀，不要写死。
+ * ============================================================ */
+
+/** 从已有键名推断某个动态端口的后缀，如 "ref_image_"；没有则退回 "image_" */
+function _autogrowSuffix(inputs, baseKey) {
+    if (!inputs || typeof inputs !== 'object') return 'image_';
+    const dotPrefix = baseKey + '.';
+    for (const k in inputs) {
+        if (!k.startsWith(dotPrefix)) continue;
+        const rest = k.slice(dotPrefix.length);
+        const m = /^(.*_)\d+$/.exec(rest);
+        if (m && m[1]) return m[1];
+    }
+    return 'image_';
+}
+
+/** 判断某个键是否属于动态端口（形如 <父键>.<xxx>_<数字>） */
+function _isAutogrowKey(inputs, key) {
+    if (!key || key.indexOf('.') < 0) return false;
+    const baseKey = key.split('.')[0];
+    if (!(baseKey in inputs)) {
+        // 父键本身不是 inputs 的键，仍可能是动态端口的子键
+        return /^(.*_)\d+$/.test(key.slice(baseKey.length + 1));
+    }
+    return false;
+}
+
+
 function _isAutogrowPort(toNode, inputKey) {
     if (!toNode || !inputKey) return false;
     const nodeType = toNode.class_type || toNode.type || '';
@@ -9122,20 +9199,49 @@ function _isAutogrowPort(toNode, inputKey) {
     if (!nodeDef) return false;
     const req = nodeDef.input?.required || {};
     const opt = nodeDef.input?.optional || {};
-    const def = req[inputKey] || opt[inputKey];
+
+    /* ★ 先按原样查（未展开的基键，如 ref_images） */
+    let def = req[inputKey] || opt[inputKey];
+
+    /* ★ 再按「父键前缀」查
+       ------------------------------------------------------------
+       动态端口展开后键名形如 ref_images.ref_image_0，
+       而 object_info 里只有 ref_images。
+       不这样兜底的话，展开后的每个端口都被判成「非 autogrow」，
+       后续的占用判断、数组下标换算全部走错分支。 */
+    if (!def && inputKey.indexOf('.') >= 0) {
+        const parentKey = inputKey.split('.')[0];
+        def = req[parentKey] || opt[parentKey];
+    }
+
     if (!Array.isArray(def) || typeof def[0] !== 'string') return false;
     return def[0].startsWith('COMFY_AUTOGROW_');
 }
 
 function _nextAutogrowSlotIndex(inputs, baseKey) {
-    let maxN = 0;
-    const prefix = baseKey + '.image_';
+    /*
+     * 找一个可用的新序号，用于新建动态端口连线。
+     *
+     * ★ 不假设后缀名和起始值
+     *   早期写死 baseKey + '.image_'，对 ref_images.ref_image_0
+     *   这类键完全匹配不上，于是永远返回 1，
+     *   新建第二路连线时会互相覆盖。
+     *   现在按「父键 + .」通配，取尾部数字。
+     */
+    if (!inputs || typeof inputs !== 'object') return 0;
+    const dotPrefix = baseKey + '.';
+    let maxN = -1;
+    let sawZero = false;
     for (const k in inputs) {
-        if (k.startsWith(prefix)) {
-            const n = parseInt(k.slice(prefix.length), 10);
-            if (!isNaN(n) && n > maxN) maxN = n;
-        }
+        if (!k.startsWith(dotPrefix)) continue;
+        const m = /_(\d+)$/.exec(k);
+        if (!m) continue;
+        const n = parseInt(m[1], 10);
+        if (isNaN(n)) continue;
+        if (n === 0) sawZero = true;
+        if (n > maxN) maxN = n;
     }
+    if (maxN < 0) return 0;            // 还没有任何槽，从 0 开始
     return maxN + 1;
 }
 
@@ -9147,7 +9253,7 @@ function connectNodes(fromId, toId, inputKey, fromSlotIndex) {
     if (!workflow[toId]) return false;
     if (!workflow[toId].inputs) workflow[toId].inputs = {};
     const toNode = workflow[toId];
-    const m = inputKey.match(/^(.+)\.image_(\d+)$/);
+    const m = inputKey.match(/^(.+)\.(?:[a-zA-Z_]+_)?(\d+)$/);
     if (m) {
         const baseKey = m[1];
         if (_isAutogrowPort(toNode, baseKey)) {
@@ -9158,7 +9264,8 @@ function connectNodes(fromId, toId, inputKey, fromSlotIndex) {
     const isAutogrow = _isAutogrowPort(toNode, inputKey);
     if (isAutogrow) {
         const n = _nextAutogrowSlotIndex(workflow[toId].inputs, inputKey);
-        const slotKey = inputKey + '.image_' + n;
+        const _suffix = _autogrowSuffix(workflow[toId].inputs, inputKey);
+        const slotKey = inputKey + '.' + _suffix + n;
         workflow[toId].inputs[slotKey] = [fromId, fromSlotIndex || 0];
     } else {
         workflow[toId].inputs[inputKey] = [fromId, fromSlotIndex || 0];
@@ -9180,7 +9287,7 @@ function disconnectEdge(edge) {
         else inputs[edge.portName] = filtered;
         return;
     }
-    const prefix = edge.portName + '.image_';
+    const prefix = (typeof edge.portName === 'string') ? (edge.portName + '.') : '';
     let deleted = false;
     for (const k in inputs) {
         if (!k.startsWith(prefix)) continue;
@@ -12889,7 +12996,7 @@ function sanitizeWorkflowForSubmit(wf, opts) {
         if (copy.inputs && typeof copy.inputs === 'object') {
             const grouped = {};
             for (const k in copy.inputs) {
-                const m = k.match(/^(.+)\.image_(\d+)$/);
+                const m = k.match(/^(.+)\.(?:[a-zA-Z_]+_)?(\d+)$/);
                 if (!m) continue;
                 if (!Array.isArray(copy.inputs[k])) continue;
                 const base = m[1];
@@ -12898,12 +13005,13 @@ function sanitizeWorkflowForSubmit(wf, opts) {
                 grouped[base].push({ n, val: copy.inputs[k] });
             }
             for (const k in copy.inputs) {
-                if (/\.image_\d+$/.test(k)) delete copy.inputs[k];
+                if (/\.(?:[a-zA-Z_]+_)?\d+$/.test(k) && _isAutogrowKey(copy.inputs, k)) delete copy.inputs[k];
             }
             for (const base in grouped) {
                 grouped[base].sort((a, b) => a.n - b.n);
                 grouped[base].forEach((item, i) => {
-                    copy.inputs[base + '.image_' + (i + 1)] = item.val;
+                    const _sfx = _autogrowSuffix(copy.inputs, base);
+                    copy.inputs[base + '.' + _sfx + i] = item.val;
                 });
             }
             // ★ 不再删空字符串：STRING 类必需输入允许为空，键必须存在
