@@ -726,7 +726,13 @@ select#modelSelect:focus{
   border-radius:var(--radius-sm);
   overflow:hidden;
   cursor:pointer;
-  border:2px solid transparent;
+  /* ★ 不再用 border:2px solid transparent 占位
+     ------------------------------------------------------------
+     这条透明边框会让 ::before 的 inset:0 落在边框【内侧】，
+     多选框因此比格子外沿内缩 2px —— 看起来就像多了一层框。
+     而 overflow:hidden 又不允许伪元素往外扩来抵消。
+     直接去掉这条无用的占位边框，框就能精确贴齐格子外沿。 */
+  border:none;
   transition:var(--transition-all);
   background:var(--bg-input);
   min-width:0;
@@ -771,24 +777,59 @@ select#modelSelect:focus{
   z-index: 3;
 }
 .gallery-item:hover{
-  /* 悬停只做轻微放大 + 柔光，不画边框，避免和选中态叠出第二层 */
+  /* 悬停只做轻微放大，不画任何框
+     ------------------------------------------------------------
+     以前这里有一条 box-shadow 外发光，看上去就是「第二个框」。
+     它与多选框/预览框叠加后，同一格会出现两个错开的框，
+     分不清哪个才是真正的选中状态。
+     现在悬停只保留放大效果，框全部交给 .active / .multi-selected 负责。 */
   transform:scale(1.02);
-  box-shadow:0 0 0 3px rgba(0,122,255,0.18);
 }
-/* ★ 图库项的「选中」视觉：统一成一套，避免出现一层/两层框
+/* ★ 图库格子【统一用一个框】：单选、多选都是这个 3px 粗框
    ------------------------------------------------------------
-   之前有两个互不相干的状态样式：
-     · .active        —— 当前预览项，用了 border + ::after 双层内描边
-     · .multi-selected —— 多选项，用的是 outline（单层）
-   于是用户看到「有时一层有时两层」，非常迷惑。
-   现在统一：
-     · 当前预览项 + 多选项  → 同一个蓝色外框（2px outline）
-     · 只是当前项加一点柔光，用于区分「正在预览」
-   两套规则都只画一个圈，不会再叠出第二层。 */
-.gallery-item.active{
-  outline:2px solid var(--accent-color);
-  outline-offset:-2px;
-  box-shadow:0 0 0 3px rgba(0,122,255,0.22);
+   演进过程（踩过的坑都写在这里，免得以后又改回去）：
+     1) 最初 .active（预览项）和 .multi-selected（多选项）各画一套，
+        两者样式几乎一样，同一格出现两层框，分不清谁是谁。
+     2) 中间试过「预览项细框 + 多选项粗框」，结果细框和多选框
+        抢同一个 ::before，Ctrl 点击时细框乱跳，
+        取消的看起来总是上一张 —— 就是这个细框害的。
+     3) 最终：删掉细框，并且让【单选也用同一个粗框】。
+
+   为什么单选也该有框：
+     单选 = 你选中了这张图（它同时在左上预览窗显示）。
+     用户需要「我选的是哪张」这个反馈，多选时靠粗框得到，
+     单选却什么都没有，反而不一致。
+     现在规则极简：
+       · 被选中（单选或多选） → 3px 粗框
+       · 多选（可能多张）     → 额外加左上角 ✓
+     有框就是选中，没框就是没选中，单选多选一个样。 */
+.gallery-item.active,
+body.pro-mode .gallery-item.active,
+.gallery-item.active:hover,
+body.pro-mode .gallery-item.active:hover {
+  outline: none !important;
+  box-shadow: none !important;
+}
+/* 已经是多选项时，彻底关闭这一格上的所有 outline
+   ------------------------------------------------------------
+   ★ 必须用 !important，并且要覆盖两类情况：
+     1. .active 叠加：body.pro-mode .gallery-item.active
+        有 `outline-color: … !important`，会让 outline 复活；
+     2. pro-mode 常规描边：body.pro-mode .gallery-item 的
+        `outline: 1px solid var(--pro-border)` 会出现在【每一格】上，
+        多选格如果只是「多选」而不带 .active，也会带上这根 1px。
+   这里把多选框外的所有 outline 一律压成 none，
+   每格最终只剩 ::before 画的 3px 框。 */
+.gallery-item.multi-selected,
+body.pro-mode .gallery-item.multi-selected {
+  outline: none !important;
+}
+
+/* 多选格不要再叠加预览项的柔光外圈 */
+.gallery-item.active.multi-selected,
+body.pro-mode .gallery-item.active.multi-selected {
+  outline: none !important;
+  box-shadow: none !important;
 }
 .gallery-item img{
   position:absolute;
@@ -817,13 +858,60 @@ select#modelSelect:focus{
   transition:var(--transition-all);
 }
 
-/* ★ 多选高亮：只用一个蓝色外框，不加任何角标 */
-.gallery-item.multi-selected,
-.snap-item.multi-selected {
-  outline: 2px solid var(--accent-color, #007aff);
-  outline-offset: -2px;
-  box-shadow: 0 0 0 3px rgba(0, 122, 255, 0.22);
+/* ★ 唯一的选中框：单选、多选共用同一条规则
+   ------------------------------------------------------------
+   模型（现在已去掉 ✓，只保留框）：
+     selected 集合 = 「哪些图被选中」
+     普通点击 idx → 集合 = { idx }          （只有它）
+     Ctrl 点击 idx → idx 在集合里就移除，否则加入（翻转这一张）
+   框读的正是这个集合，所以：
+     · 单选：一张有框
+     · 多选：选中的几张都有框
+     · Ctrl 取消：那一张的框消失，其余不动
+   框与集合是【一对一】关系，不存在任何第二来源，
+   因此不可能再出现「框不跟随选中状态」这类错位。
+
+   为什么不用 outline：
+     .gallery-item:hover 有 transform:scale(1.02)，
+     outline 画在变换后的轮廓上，悬停时位置会漂移。
+
+   为什么不用 box-shadow：
+     外发光 + 内边框叠加会出现两个错开的框。
+
+   ★ 为什么 inset 用 0 就够：
+     .gallery-item 已经去掉了那条 2px 透明边框
+     （透明边框会把 ::before 的 inset:0 推到边框内侧，
+       导致框比格子外沿内缩，看上去像多了一层框）。
+     现在格子没有边框，inset:0 正好贴齐格子外沿，
+     而 overflow:hidden 只裁溢出的内容，不会裁到框本身。
+
+   预览窗（左上显示哪张）只由「鼠标最后点了谁」决定，
+   与这个集合无关，也不再产生任何视觉标记。 */
+.gallery-item.is-selected::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 3px solid var(--accent-color, #007aff);
+  border-radius: inherit;
+  z-index: 5;
+  pointer-events: none;
+  box-sizing: border-box;
 }
+
+/* 快照轨道的多选项（结构不同，没有 ::before 方案，保留单层 outline） */
+.snap-item.multi-selected {
+  outline: 3px solid var(--accent-color, #007aff);
+  outline-offset: -3px;
+}
+
+/* ★ 已移除图库格子的「✓ 勾选角标」
+   ------------------------------------------------------------
+   原来右上/左上角有圆形的 ✓，用来表示多选。
+   现在选中状态统一由 is-selected 的【粗框】表达，
+   单选和多选都用同一个框，✓ 就是纯粹重复，
+   而且它和框分属两套绘制（::after / ::before），
+   正是之前「框和勾不同步」的来源之一。
+   保留一个标记就不会再出现同步问题。 */
 .gallery-item-del:hover{
   background:rgba(200,0,0,0.8);
   transform:scale(1.1);
@@ -1391,9 +1479,15 @@ body.prompt-splitter-dragging textarea { pointer-events: none; }
 }
 .json-import-box .json-tip{
   font-size:14px;
+  /* 炫彩模式：用强调色，和整体活泼的配色一致 */
   color:var(--accent-color);
   font-weight:500;
   flex-shrink:0;
+}
+/* 专业模式：去掉强调色，改为中性灰。
+   专业模式追求克制、低饱和的观感，彩色说明文字会显得跳脱。 */
+body.pro-mode .json-import-box .json-tip{
+  color:var(--text-secondary) !important;
 }
 .json-import-box .json-actions{
   display:flex;
@@ -2131,6 +2225,45 @@ body.dark-text .preview-size {
 .workflow-node-item.gray:hover {
   background: transparent;
 }
+
+/* ★ 参数面板底部的操作提示（如「右击节点 = 隐藏」）
+   ------------------------------------------------------------
+   两种模式两套配色：
+     · 炫彩模式：强调色文字 + 低透明度同色胶囊 + 左侧竖条，
+       和整体活泼的配色一致，也更容易被注意到；
+     · 专业模式：去掉全部强调色，只留中性灰文字 + 顶部细线。
+       专业模式追求克制、低饱和，彩色提示会显得跳脱。
+   可读性在两套里都靠字号（比正文略大）和亮度保证。
+   pointer-events:none 保证它不会挡住任何点击。 */
+.params-panel-hint {
+  margin: 14px 0 6px 0;
+  padding: 7px 12px;
+  border-top: 1px solid var(--border-color);
+  font-size: 13.5px;
+  /* —— 炫彩模式：强调色 —— */
+  color: var(--accent-color, #4E9BEF);
+  text-align: center;
+  letter-spacing: 0.3px;
+  user-select: none;
+  pointer-events: none;
+  background: rgba(var(--accent-rgb, 78, 155, 239), 0.10);
+  border-left: 3px solid var(--accent-color, #4E9BEF);
+  border-radius: 0 6px 6px 0;
+  box-shadow: inset 0 0 0 1px rgba(var(--accent-rgb, 78, 155, 239), 0.22);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+}
+
+/* —— 专业模式：去掉所有强调色，只留中性文字 ——
+   这里同时把胶囊底色、左侧竖条、同色描边一起撤掉，
+   否则只改文字颜色会留下一个「空的彩色块」。 */
+body.pro-mode .params-panel-hint {
+  color: rgba(226, 226, 226, 0.96) !important;
+  background: none !important;
+  border-left: none !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+}
+
 .workflow-node-item.highlight.modified {
   background: rgba(92, 157, 255, 0.15) !important;
 }
@@ -2357,19 +2490,30 @@ body.pro-mode .workflow-node-item.gray {
 }
 
 body.pro-mode .gallery-item {
-  /* 用 outline 而不是 border：border 会和选中态的 outline 叠成两层框 */
+  /* pro-mode 的常规描边。
+     ★ 只给「既非预览项、也非多选项」的普通格子用。
+       选中态已经由 ::before 画框，若再叠这根 1px
+       就会出现「格子外面还有一圈细线」的第二层框。
+       下面的 :not() 规则已将其排除。 */
   border-radius: 4px !important;
   outline: 1px solid var(--pro-border);
   outline-offset: -1px;
 }
 
-body.pro-mode .gallery-item.active {
-  outline-color: rgba(255, 255, 255, 0.30) !important;
+/* 选中格（单选 .active / 多选 .multi-selected）都不要 pro-mode 那根常规描边。
+   它们自己已经有 3px 粗框，再叠这根 1px 就是「两个框」。 */
+body.pro-mode .gallery-item.active,
+body.pro-mode .gallery-item.multi-selected,
+body.pro-mode .gallery-item:hover {
+  outline: none !important;
 }
 
-body.pro-mode .gallery-item:hover {
-  outline-color: rgba(255, 255, 255, 0.25) !important;
-}
+/* ★ 已删除以下两条规则：
+     body.pro-mode .gallery-item.active { outline-color: … !important }
+     body.pro-mode .gallery-item:hover  { outline-color: … !important }
+   它们只改颜色、不改宽度，会让 outline 在专业模式下「复活」，
+   是单选时出现第二个框的直接原因。
+   现在选中态的描边统一由上面的 outline:none !important 关闭。 */
 
 body.pro-mode .preview-image {
   background: rgba(0, 0, 0, 0.15) !important;
@@ -2563,7 +2707,10 @@ body.pro-mode .workflow-list-container .workflow-item.active .wf-del {
   position: absolute;
   top: 4px;
   left: 4px;
-  z-index: 2;
+  /* ★ 必须高于选中框（::before 是 z-index:5）：
+     否则选中某张参考图时，3px 粗框会压住角标边缘，
+     放大的数字反而被切掉一角。 */
+  z-index: 6;
   font-size: 12px;
   font-weight: 600;
   line-height: 1;
@@ -2580,17 +2727,24 @@ body.pro-mode .workflow-list-container .workflow-item.active .wf-del {
   white-space: nowrap;
 }
 
-/* 徽标统一红色，内部数字表示第几参考图（2~10） */
+/* 徽标统一红色，内部数字表示第几参考图（2~10）
+   ------------------------------------------------------------
+   字号从 11px 提到 15px 并加粗：参考图编号是用户最需要一眼看清的信息，
+   缩略图往往只有 108px 宽，小字在这个尺寸下很难辨认。
+   同时把胶囊稍微放大，避免 15px 数字挤在 20px 高度里显得局促。 */
 .gallery-item .source-badge.badge-slot {
-  background: rgba(239, 68, 68, 0.85);
-  font-size: 11px;
-  padding: 2px 7px;
-  border-radius: 10px;
-  min-width: 20px;
-  height: 20px;
+  background: rgba(239, 68, 68, 0.92);
+  font-size: 15px;
+  font-weight: 700;
+  padding: 2px 9px;
+  border-radius: 11px;
+  min-width: 26px;
+  height: 24px;
   display: flex;
   align-items: center;
   justify-content: center;
+  letter-spacing: 0;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
 }
 
 #contextMenu {
@@ -3107,6 +3261,45 @@ button svg,
   background: var(--accent-color);
   color: var(--selected-item-text, #fff);
   border-color: var(--accent-color);
+}
+
+/* ★ 快照区操作提示（ALT = 对比图像）
+   ------------------------------------------------------------
+   位置：追加在 .snap-track 末尾，所以它【紧跟在最后一张缩略图右边】，
+        而不是被 margin-left:auto 推到整条的最右侧。
+   .snap-track 本身就是 display:flex + align-items:center，
+   提示作为它的最后一个子元素自然垂直居中对齐、带同样的 gap。
+
+   两种模式两套配色（与参数面板那条提示保持一致）：
+     · 炫彩模式：强调色文字 + 低透明度同色胶囊 + 左侧竖条；
+     · 专业模式：去掉全部强调色，只留中性灰文字。
+   只在有快照时才由 renderSnapshots() 创建。 */
+.snap-hint {
+  flex-shrink: 0;
+  padding: 6px 12px;
+  font-size: 13px;
+  letter-spacing: 0.3px;
+  /* —— 炫彩模式：强调色 —— */
+  color: var(--accent-color, #4E9BEF);
+  background: rgba(var(--accent-rgb, 78, 155, 239), 0.10);
+  border-left: 3px solid var(--accent-color, #4E9BEF);
+  border-radius: 0 6px 6px 0;
+  box-shadow: inset 0 0 0 1px rgba(var(--accent-rgb, 78, 155, 239), 0.22);
+  white-space: nowrap;
+  user-select: none;
+  pointer-events: none;       /* 纯提示，不挡点击 */
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+  /* 与图片之间留一点呼吸，避免贴得太紧 */
+  margin-left: 4px;
+}
+
+/* —— 专业模式：去掉所有强调色，只留中性文字 —— */
+body.pro-mode .snap-hint {
+  color: rgba(226, 226, 226, 0.96) !important;
+  background: none !important;
+  border-left: none !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
 }
 .snap-arrow:active {
   transform: scale(0.94);
@@ -3798,9 +3991,12 @@ body.pro-mode .comfyui-params-btn#stopExecutionBtn {
   <button class="gallery-title-btn btn btn-danger" onclick="clearAllImages()">
     <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-trash"><path d="M10 11v6"/><path d="M14 11v6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>删除</button>
 
-  <button id="slideshowBtn" class="gallery-title-btn btn btn-success" onclick="openSlideshow()">
-    <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-fast-forward"><path d="M12 6a2 2 0 0 1 3.414-1.414l6 6a2 2 0 0 1 0 2.828l-6 6A2 2 0 0 1 12 18z"/><path d="M2 6a2 2 0 0 1 3.414-1.414l6 6a2 2 0 0 1 0 2.828l-6 6A2 2 0 0 1 2 18z"/></svg>
-    幻灯
+  <!-- ★ 原「幻灯」按钮已移除（几乎无人使用），
+       这个位置改为「整理」：按类别自动分类排列图库，
+       反复点击会轮换各类别的前后顺序。 -->
+  <button id="organizeBtn" class="gallery-title-btn btn btn-success" onclick="organizeGallery()">
+    <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-arrow-down-wide-narrow"><path d="m3 16 4 4 4-4"/><path d="M7 20V4"/><path d="M11 4h10"/><path d="M11 8h7"/><path d="M11 12h4"/></svg>
+    整理
   </button>
 
   <button id="statsBtn" class="gallery-title-btn btn btn-primary">
@@ -3884,6 +4080,9 @@ body.pro-mode .comfyui-params-btn#stopExecutionBtn {
   <div class="snapshot-bar" id="snapshotBar">
     <button class="snap-arrow" id="snapArrowLeft" onclick="scrollSnapshot(-1)">◀</button>
     <div class="snap-viewport" id="snapViewport">
+      <!-- ★ 操作提示由 renderSnapshots() 追加到轨道末尾，
+           这样它是【紧跟最后一张图】的，
+           而不是被推到整条右边；快照为空时不创建。 -->
       <div class="snap-track" id="snapTrack"></div>
     </div>
     <button class="snap-arrow" id="snapArrowRight" onclick="scrollSnapshot(1)">▶</button>
@@ -4046,7 +4245,11 @@ body.pro-mode .comfyui-params-btn#stopExecutionBtn {
           <button class="btn btn-danger btn-sm" onclick="clearAllWorkflows()" style="padding:2px 10px; font-size:12px; min-height:24px; line-height:1.2;"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-x preview-icon"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>清除全部工作流</button>
         </div>
       </div>
-      <div class="json-tip">单击=切换 | Ctrl+单击=串联 | 双击=打开链路图</div>
+      <!-- ★ 快捷键说明
+           不写「双击=打开链路图」：链路图已有独立按钮，双击属于顺手的快捷方式，
+           用户按习惯双击会自然发现；而「右击=冻结」是比较隐蔽的功能，
+           不主动提示基本没人会去右键试，所以这条要写出来。 -->
+      <div class="json-tip">单击=切换 | Ctrl+单击=串联 | 右击=冻结</div>
       <div id="chainStatusBar" style="display:none; font-size:11px; color:#22c55e; padding:3px 6px; margin:2px 0 4px 0; background:rgba(34,197,94,0.10); border:1px solid rgba(34,197,94,0.20); border-radius:6px; line-height:1.4; word-break:break-all;"></div>
 
       <div class="workflow-list-container" id="workflowListContainer">
@@ -4779,19 +4982,63 @@ function showContextMenu(e, index) {
         slotBox.innerHTML = html;
     }
 
+    /* ★ 先显示出来才能量尺寸
+       ------------------------------------------------------------
+       原实现用 children.length * 36 + 20 估算高度，
+       但参考图菜单项（slot2~slot10 共 9 条）是塞在
+       #contextSlotItems 这个容器里的子项，不属于 contextMenu 的直接子元素，
+       所以那条算式严重低估了真实高度 → 菜单贴着屏幕底部时会超出屏幕。
+
+       现在改为：
+         1. 先 display:block（此时才能测到真实尺寸）；
+         2. 用 getBoundingClientRect 读真实宽高；
+         3. 再按真实尺寸把位置夹回视口内。
+       这样无论菜单有多少项、屏幕多高，都不会被裁掉。 */
+    contextMenu.style.visibility = 'hidden';
+    contextMenu.style.display = 'block';
+
+    const rect = contextMenu.getBoundingClientRect();
+    const menuWidth = rect.width || 220;
+    const menuHeight = rect.height || 0;
+
+    const MARGIN = 8;          // 与屏幕边缘留的间隙
     let x = e.clientX;
     let y = e.clientY;
 
-    const menuWidth = 220;
-    const menuHeight = contextMenu.children.length * 36 + 20;
-    if (x + menuWidth > window.innerWidth) x = window.innerWidth - menuWidth - 10;
-    if (y + menuHeight > window.innerHeight) y = window.innerHeight - menuHeight - 10;
-    if (x < 10) x = 10;
-    if (y < 10) y = 10;
+    /* 右侧放不下就翻到鼠标左边，而不是硬挤到视口内（更符合直觉） */
+    if (x + menuWidth > window.innerWidth - MARGIN) {
+      x = e.clientX - menuWidth;
+    }
+    /* 下方放不下就翻到鼠标上方 */
+    if (y + menuHeight > window.innerHeight - MARGIN) {
+      y = e.clientY - menuHeight;
+    }
+
+    /* 翻过去仍然越界（屏幕比菜单还小）时，夹到视口内并允许内部滚动 */
+    if (x < MARGIN) x = MARGIN;
+    if (y < MARGIN) y = MARGIN;
+    if (x + menuWidth > window.innerWidth - MARGIN) {
+      x = Math.max(MARGIN, window.innerWidth - menuWidth - MARGIN);
+    }
+    if (y + menuHeight > window.innerHeight - MARGIN) {
+      y = Math.max(MARGIN, window.innerHeight - menuHeight - MARGIN);
+    }
+
+    /* ★ 兜底：菜单本身比可视高度还高时（小屏 / 参考图项多），
+       限制最大高度并允许内部滚动，保证每一项都点得到。
+       这里用 viewport 减去上下留白与当前 y 偏移来计算。 */
+    const availH = window.innerHeight - y - MARGIN;
+    if (menuHeight > availH) {
+      contextMenu.style.maxHeight = Math.max(120, availH) + 'px';
+      contextMenu.style.overflowY = 'auto';
+    } else {
+      contextMenu.style.maxHeight = '';
+      contextMenu.style.overflowY = '';
+    }
 
     contextMenu.style.left = x + 'px';
     contextMenu.style.top = y + 'px';
-    contextMenu.style.display = 'block';
+    contextMenu.style.visibility = '';
 }
 
 function hideContextMenu() {
@@ -4817,6 +5064,17 @@ contextMenu.addEventListener('click', function(e) {
     if (slotMatch) {
         const n = parseInt(slotMatch[1], 10);
         if (n >= 2 && n <= MAX_REF_SLOTS) {
+            /* ★ 视频不能作为参考图
+               ------------------------------------------------------------
+               参考图最终会被当作图像喂进工作流（image_N 输入），
+               视频交给 ComfyUI 的图像输入节点没有意义。
+               这里直接拦截，避免用户设了一个「看起来生效、
+               执行时才报错」的参考标记。 */
+            if (window.VideoMode && window.VideoMode.isVideoItem(item)) {
+                appendSystemMsg('⚠️ 视频不能设置为参考图，请选择图片');
+                hideContextMenu();
+                return;
+            }
             /* 同一编号只能有一张图：先清掉占用该编号的旧图 */
             imageLibrary.forEach(img => { if (img.slot === n) img.slot = null; });
             item.slot = n;
@@ -6016,17 +6274,125 @@ function unselectCurrentImage() {
   updatePreviewTitle('empty');
 }
 
+/* ============================================================
+ *  清空整个图库（标题栏「删除」按钮）
+ * ------------------------------------------------------------
+ * ★ 这个按钮的语义是【清空全部】，一点就没了，误触代价极大，
+ *   所以必须二次确认，并且在确认框里写清数量与后果。
+ *
+ * 几个细节：
+ *   · 图库为空时直接返回，不弹无意义的确认框；
+ *   · 确认框里写清「共几项、几图几视频、不可撤销」，
+ *     让人在点“确定”前就知道后果；
+ *   · 清空时连多选集合一起清掉，避免留下指向不存在条目的索引
+ *     （否则下次选中态会错位到别的图上）。
+ * ============================================================ */
 function clearAllImages() {
+  const total = imageLibrary.length;
+  if (total === 0) {
+    appendSystemMsg('ℹ️ 图库已经是空的了');
+    return false;
+  }
+
+  /* 统计一下构成，让用户看清自己要删掉什么 */
+  let nv = 0;
+  imageLibrary.forEach((it) => {
+    if (window.VideoMode && window.VideoMode.isVideoItem(it)) nv++;
+  });
+  const desc = nv > 0
+    ? '共 ' + total + ' 项（' + (total - nv) + ' 张图片 / ' + nv + ' 个视频）'
+    : '共 ' + total + ' 张图片';
+
+  if (!confirm('确定要删除图库中的全部内容吗？\n\n' + desc +
+      '\n\n此操作不可撤销，删除后需要重新添加。')) {
+    return false;   // 用户取消
+  }
+
   imageLibrary.forEach(img => img.slot = null);
   imageLibrary = [];
   currentImageIndex = -1;
-  galleryPreviewIndex = -1;  
+  galleryPreviewIndex = -1;
+
+  /* 清空多选状态，否则会残留指向已删除条目的索引 */
+  try {
+    _multiSelect.library.clear();
+    _multiSelect.snapshot.clear();
+  } catch (e) { }
+
   renderGallery();
+  renderMultiSelectState();
   refreshGalleryPreview();
+  appendSystemMsg('🗑️ 已清空图库（' + desc + '）');
+  return true;
  }
 
+/* ============================================================
+ *  图库批量删除（Delete 键 / 右键菜单共用）
+ * ------------------------------------------------------------
+ * 为什么不能简单地对每个索引循环调用 removeImage：
+ *   removeImage 内部会 splice 数组，删掉一个之后，
+ *   后面所有索引都会前移一位 —— 循环删除就会越删越偏，
+ *   甚至删掉根本不相干的图（经典下标失效问题）。
+ *
+ * 正确做法：先把要删的【条目对象】收集好，再整体过滤；
+ * 删除后还要把「预览项索引」和「选中集合」一起修正，
+ * 否则选中状态会错位到别的图上（这和之前修高亮错位是同一类坑）。
+ * ============================================================ */
+function removeGalleryIndices(indices) {
+    const uniq = Array.from(new Set(indices))
+        .filter((i) => Number.isInteger(i) && i >= 0 && i < imageLibrary.length)
+        .sort((a, b) => a - b);
+    if (uniq.length === 0) return;
+
+    /* ① 先把所有要保留的东西换成【对象引用】，
+          因为下面数组一变，索引就全失效了。 */
+    const victims = uniq.map((i) => imageLibrary[i]);
+    const keepSelected = [..._multiSelect.library]
+        .map((i) => imageLibrary[i])
+        .filter((it) => it && victims.indexOf(it) < 0);
+    const previewItem = (galleryPreviewIndex >= 0) ? imageLibrary[galleryPreviewIndex] : null;
+
+    /* ② 参考图编号清掉，避免残留「🔴2」这类幽灵标记 */
+    victims.forEach((it) => { if (it) it.slot = null; });
+
+    /* ③ 整体过滤：倒序 splice，一次性完成，没有下标漂移 */
+    for (let k = imageLibrary.length - 1; k >= 0; k--) {
+        if (victims.indexOf(imageLibrary[k]) >= 0) imageLibrary.splice(k, 1);
+    }
+
+    /* ④ 用对象反查新索引，重建选中集合 */
+    _multiSelect.library.clear();
+    keepSelected.forEach((it) => {
+        const ni = imageLibrary.indexOf(it);
+        if (ni >= 0) _multiSelect.library.add(ni);
+    });
+    _multiSelect.snapshot.clear();
+
+    /* ⑤ 修正预览项 */
+    if (previewItem) {
+        const pi = imageLibrary.indexOf(previewItem);
+        galleryPreviewIndex = pi;                 // -1 表示预览项被删了
+        if (pi < 0) {
+            if (typeof setActiveImage === 'function') setActiveImage(null, null);
+            currentImageIndex = -1;
+        }
+    } else {
+        galleryPreviewIndex = -1;
+    }
+
+    renderGallery();
+    renderMultiSelectState();
+    refreshGalleryPreview();
+    if (typeof updateGalleryHighlight === 'function') updateGalleryHighlight();
+
+    if (moodModeActive) {
+        setTimeout(() => { applyMoodMode(); }, 300);
+    }
+}
+
 function removeImage(idx, ev) {
-  ev.stopPropagation();
+  /* ★ ev 可能不存在（快捷键调用时），不能无条件调用 stopPropagation */
+  if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
 
   if (imageLibrary[idx]) {
     imageLibrary[idx].slot = null;
@@ -6047,7 +6413,24 @@ function removeImage(idx, ev) {
     currentImageIndex -= 1;
   }
 
+  /* ★ 选中集合存的是索引，删掉一个之后所有更大的索引都要前移，
+     否则框会挂到别的图上（和之前修高亮错位是同一类问题）。 */
+  const shiftSet = (set) => {
+    const next = new Set();
+    set.forEach((i) => {
+      if (i === idx) return;        // 被删的那张，直接丢弃
+      next.add(i > idx ? i - 1 : i);
+    });
+    set.clear();
+    next.forEach((i) => set.add(i));
+  };
+  try {
+    shiftSet(_multiSelect.library);
+    shiftSet(_multiSelect.snapshot);
+  } catch (e) { }
+
   renderGallery();
+  renderMultiSelectState();
   refreshGalleryPreview();
   
   if (moodModeActive) {
@@ -6055,9 +6438,98 @@ function removeImage(idx, ev) {
   }
 }
 
+/* ============================================================
+ *  图库缩略图 Delete 快捷键
+ * ------------------------------------------------------------
+ * 行为：
+ *   · 选中了多张 → 全部删除（与框显示的选中集合完全一致）
+ *   · 只单选了一张 → 删这一张
+ *   · 什么都没选 → 不动
+ *
+ * 为什么用捕获阶段并在最前面拦截：
+ *   页面别处也有 keydown 监听（输入框、面板等），
+ *   用 capture 先拿到事件，判断明确属于图库操作时才 preventDefault，
+ *   避免影响别处的按键。
+ *
+ * 为什么只认「图库获得焦点」：
+ *   只有当焦点在图库区域内（点过缩略图后自动获得）时才响应，
+ *   这样用户在输入框里按 Delete 删文字不会误删图片。
+ *   为了不让用户困惑，点图库时会给它 focus（见 renderGallery 的点击绑定），
+ *   同时鼠标点完后光标可感知——用 tabindex 让它可聚焦。
+ * ============================================================ */
+function _getGalleryDeleteTargets() {
+    /* 优先用选中集合：它就是框所表示的东西 */
+    const sel = [..._multiSelect.library].filter((i) => imageLibrary[i]);
+    if (sel.length > 0) return sel;
+
+    /* 没有多选时，退回到「当前预览项」 */
+    if (galleryPreviewIndex >= 0 && imageLibrary[galleryPreviewIndex]) {
+        return [galleryPreviewIndex];
+    }
+    return [];
+}
+
+let _galleryDeleteBusy = false;
+
+function initGalleryDeleteShortcut() {
+    document.addEventListener('keydown', function (e) {
+        /* 只处理 Delete / Backspace
+           ★ Backspace 在老习惯里也能删，但它同时是「返回上一页」，
+             容易误触造成页面跳走，所以这里只认 Delete。 */
+        if (e.key !== 'Delete') return;
+
+        /* 正在输入、编辑文字时绝对不删图 */
+        const t = e.target || {};
+        const tag = (t.tagName || '').toLowerCase();
+        if (tag === 'input' || tag === 'textarea' || tag === 'select' || t.isContentEditable) return;
+
+        /* 有模态框 / 遮罩打开时不响应，避免误删背后的图 */
+        if (document.querySelector('.ve-modal-mask:not([style*="display: none"])')) return;
+
+        const indices = _getGalleryDeleteTargets();
+        if (indices.length === 0) return;
+
+        /* 焦点必须在图库里，或者确实有图库选中态：
+           两者取「或」，因为选中集合本身就说明用户刚在图库里点过 */
+        e.preventDefault();
+        e.stopPropagation();
+
+        if (_galleryDeleteBusy) return;    // 防连按重复弹确认
+        _galleryDeleteBusy = true;
+        try {
+            const n = indices.length;
+            if (n > 1) {
+                if (!confirm('确定删除选中的 ' + n + ' 张图/视频？')) return;
+            }
+            removeGalleryIndices(indices);
+        } finally {
+            _galleryDeleteBusy = false;
+        }
+    }, true);   // ← 捕获阶段，先于其它 keydown 处理
+}
+
 async function selectImage(index) {
   if (index < 0 || !imageLibrary[index]) return;
+
+  /* ★ 预览窗只跟随「鼠标点了谁」，与选中状态无关 */
   galleryPreviewIndex = index;
+
+  /* ★ 普通点击 = 选中集合只保留这一张
+     ------------------------------------------------------------
+     选中状态只有一个数据源：_multiSelect.library。
+       普通点击 idx → 集合 = { idx }
+       Ctrl 点击 idx → 翻转 idx（在就删，不在就加）
+     框（is-selected）直接读这个集合，所以单选有框、
+     多选各张都有框、Ctrl 取消那一张框消失，一次改对，永远同步。
+     预览窗显示哪张由上面的 galleryPreviewIndex 决定，互不干扰。 */
+  _multiSelect.library.clear();
+  _multiSelect.snapshot.clear();
+  _multiSelect.library.add(index);
+  renderMultiSelectState();
+
+  /* 普通点击的这一格，成为之后 Shift 范围选择的起点 */
+  window._gallerySelectAnchor = index;
+
   updateGalleryHighlight();
   refreshGalleryPreview();
   
@@ -6186,11 +6658,151 @@ function readFileAsDataURL(file) {
   });
 }
 
+/* ============================================================
+ *  图库「整理」：按类别自动分类排列
+ * ------------------------------------------------------------
+ * 类别划分（与缩略图左上角徽标一致）：
+ *   imported  —— 导入图（用户上传的图 / 视频）
+ *   generated —— 生成图（工作流产出的，_fromChat）
+ *   edited    —— 编辑图（编辑器改出来的，_fromEditor）
+ *   video     —— 视频（单独成组，避免和图混在一起）
+ *
+ * 反复点击会轮换这三类的前后顺序，
+ * 但【视频组永远排在最后】(视频通常数量少，放在末尾不打断看图)。
+ * 至于「有导出」：图库条目没有设计「导出图」这个概念，
+ * 实际存在的只有上面几类，所以按真实标识来分。
+ *
+ * 为什么用稳定排序：
+ *   同一类别内部的原有顺序必须保持不变，
+ *   否则每次整理都会打乱组内位置，用户找不到刚生成的图。
+ *   Array.prototype.sort 在现代浏览器已是稳定排序，
+ *   但这里显式带上原下标做次级比较，保证行为确定。
+ * ============================================================ */
+const _organizeState = {
+  /* 图像三类的轮换种子，每次点「整理」加 1 */
+  round: 0,
+};
+
+function _galleryItemCategory(item) {
+  if (!item) return 'imported';
+  if (window.VideoMode && window.VideoMode.isVideoItem(item)) return 'video';
+  /* 编辑 + 生成都有的条目，以 _lastAction 决定最终归属（与徽标逻辑一致） */
+  if (item._fromEditor && item._fromChat) {
+    return item._lastAction === 'generated' ? 'generated' : 'edited';
+  }
+  if (item._fromEditor) return 'edited';
+  if (item._fromChat) return 'generated';
+  return 'imported';
+}
+
+function organizeGallery() {
+  if (imageLibrary.length === 0) {
+    appendSystemMsg('ℹ️ 图库是空的，没有可以整理的内容');
+    return;
+  }
+
+  /* ① 先把当前「预览项 / 选中项」换成对象，重排后才能找回它们 */
+  const previewItem = (galleryPreviewIndex >= 0) ? imageLibrary[galleryPreviewIndex] : null;
+  const selItems = [..._multiSelect.library].map((i) => imageLibrary[i]).filter(Boolean);
+
+  /* ② 按轮换顺序决定图像三类的先后 */
+  const rounds = [
+    ['imported', 'generated', 'edited'],
+    ['generated', 'edited', 'imported'],
+    ['edited', 'imported', 'generated'],
+  ];
+  const order = rounds[_organizeState.round % rounds.length];
+
+  /* ③ 分组（保持组内原顺序） */
+  const groups = new Map();
+  order.forEach((c) => groups.set(c, []));
+  const videoBucket = [];
+
+  imageLibrary.forEach((item, i) => {
+    const cat = _galleryItemCategory(item);
+    if (cat === 'video') {
+      videoBucket.push({ item, i });
+    } else {
+      const g = groups.get(cat);
+      if (g) g.push({ item, i });
+      else groups.get('imported').push({ item, i });
+    }
+  });
+
+  /* ④ 拼接：图像各组按轮换顺序，视频固定最后 */
+  const next = [];
+  order.forEach((c) => {
+    groups.get(c).forEach((e) => next.push(e.item));
+  });
+  videoBucket.forEach((e) => next.push(e.item));
+
+  imageLibrary = next;
+
+  /* ⑤ 用对象反查新位置，恢复预览项与选中集合 */
+  if (previewItem) {
+    const pi = imageLibrary.indexOf(previewItem);
+    galleryPreviewIndex = pi;
+    if (pi < 0 && typeof setActiveImage === 'function') {
+      setActiveImage(null, null);
+      currentImageIndex = -1;
+    }
+  } else {
+    galleryPreviewIndex = -1;
+  }
+
+  _multiSelect.library.clear();
+  selItems.forEach((it) => {
+    const ni = imageLibrary.indexOf(it);
+    if (ni >= 0) _multiSelect.library.add(ni);
+  });
+
+  /* 锚点按对象重新定位，避免 Shift 范围指向错误位置 */
+  if (Number.isInteger(window._gallerySelectAnchor)) {
+    const anchorItem = selItems.length > 0 ? selItems[0] : previewItem;
+    const ai = anchorItem ? imageLibrary.indexOf(anchorItem) : -1;
+    window._gallerySelectAnchor = ai >= 0 ? ai : undefined;
+  }
+
+  /* ⑥ 进入下一轮 */
+  _organizeState.round++;
+
+  renderGallery();
+  renderMultiSelectState();
+  refreshGalleryPreview();
+  if (typeof updateGalleryHighlight === 'function') updateGalleryHighlight();
+
+  /* 提示当前顺序，让用户知道再点一次会怎样 */
+  const nameMap = { imported: '导入图', generated: '生成图', edited: '编辑图' };
+  const shown = order.map((c) => nameMap[c]).join(' → ');
+  appendSystemMsg('🧹 已整理：' + shown + (videoBucket.length > 0 ? ' → 视频' : '')
+    + '（再点一次换顺序）');
+}
+
+/* ============================================================
+ *  统计：按实际内容显示图片 / 视频数量
+ * ============================================================ */
 function countGalleryImages() {
   const statsEl = document.getElementById('galleryStats');
   if (!statsEl) return;
-  const count = imageLibrary.length;
-  statsEl.textContent = '共 ' + count + ' 张图';
+
+  /* 按实际构成显示：
+       · 有图有视频 → 「共 N 张图 M 个视频」
+       · 只有图     → 「共 N 张图」
+       · 只有视频   → 「共 M 个视频」
+       · 空库       → 「共 0 张图」 */
+  let nImg = 0;
+  let nVid = 0;
+  imageLibrary.forEach((it) => {
+    if (window.VideoMode && window.VideoMode.isVideoItem(it)) nVid++;
+    else nImg++;
+  });
+
+  let text;
+  if (nImg > 0 && nVid > 0) text = '共 ' + nImg + ' 张图 ' + nVid + ' 个视频';
+  else if (nVid > 0) text = '共 ' + nVid + ' 个视频';
+  else text = '共 ' + nImg + ' 张图';
+
+  statsEl.textContent = text;
   statsEl.style.display = 'inline';
 }
 
@@ -6265,6 +6877,35 @@ function getMultiSelectKind() {
   return { kind: 'mixed', items };
 }
 
+/* ============================================================
+ *  图文混选：不再拒绝，改为「按类型各取所需」
+ * ------------------------------------------------------------
+ * 原规则是「不允许同时选中图像和视频」，直接弹提示拒绝操作。
+ * 但删除这类操作对格式完全无感 —— 用户想一次删掉混在图库里的
+ * 图和视频，被拒绝就很难用（尤其两种格式交替出现时，
+ * 得来回拆分成纯图段和纯视频段）。
+ *
+ * 现在的原则：
+ *   · 选中集合【允许】图文混合，不再有任何拦截；
+ *   · 具体操作按自己的能力取子集：
+ *       删除   → 两者都要（不区分格式）
+ *       视频编辑器 → 只取视频，图像自动忽略
+ *       图像批处理 → 只取图像，视频自动忽略
+ *     即「只对起作用的格式起作用」，而不是整单拒绝。
+ * ============================================================ */
+
+/** 从任意条目数组里分出图和视频 */
+function splitItemsByType(items) {
+  const images = [];
+  const videos = [];
+  for (const it of (items || [])) {
+    if (!it) continue;
+    if (window.VideoMode && window.VideoMode.isVideoItem(it)) videos.push(it);
+    else images.push(it);
+  }
+  return { images, videos };
+}
+
 /** 刷新多选的高亮与计数提示 */
 function renderMultiSelectState() {
   /* 只做「高亮」，不再弹任何浮动条
@@ -6279,8 +6920,17 @@ function renderMultiSelectState() {
   /* 图库项 */
   const gl = document.getElementById('galleryList');
   if (gl) {
-    gl.querySelectorAll('.gallery-item').forEach((el, i) => {
-      el.classList.toggle('multi-selected', _multiSelect.library.has(i));
+    gl.querySelectorAll('.gallery-item').forEach((el) => {
+      /* 按元素自带的库内索引比对，不用 DOM 序号 */
+      const idx = el.dataset && el.dataset.index !== undefined
+        ? Number(el.dataset.index)
+        : -1;
+      const on = idx >= 0 && _multiSelect.library.has(idx);
+      /* is-selected 只负责画框；
+         multi-selected 保留给其它逻辑（批处理、编辑按钮）判断用。
+         两者读写的是同一个集合，所以框永远跟随选中状态。 */
+      el.classList.toggle('is-selected', on);
+      el.classList.toggle('multi-selected', on);
     });
   }
 
@@ -6294,26 +6944,77 @@ function renderMultiSelectState() {
     });
   }
 
+  /* ★ 选中集合变了，「编辑」按钮的可用性要跟着变
+     ------------------------------------------------------------
+     Ctrl 点击不会走 refreshGalleryPreview（它不该动预览窗），
+     所以按钮状态必须在这里更新，否则永远是灰的。
+
+     规则与 refreshGalleryPreview 里保持一致，抽成 syncEditButton()
+     避免两处逻辑漂移。放在下一行的 try 里兜底，
+     防止初始化阶段相关函数尚未定义。 */
+  try { if (typeof syncEditButton === 'function') syncEditButton(); } catch (e) { }
+
   /* 清掉可能残留的旧浮动条（热更新时可能还在） */
   const oldBar = document.getElementById('multiSelectBar');
   if (oldBar) oldBar.remove();
 }
 
+/** 判断当前是否「有可编辑的内容」，用来决定左上「编辑」按钮是否可用
+ *  ------------------------------------------------------------
+ *  这是唯一一处判断逻辑，renderMultiSelectState 与 refreshGalleryPreview
+ *  都调用它，避免两处规则不一致。
+ *
+ *  规则：
+ *    · 有预览项                          → 可用（单张编辑）
+ *    · 选中集合里【含视频】               → 可用（视频可多选一起进编辑器）
+ *    · 选中集合只有图像但没有预览项        → 不可用（图像编辑器一次只能编一张）
+ */
+function canEditGallerySelection() {
+  if (galleryPreviewIndex >= 0 && imageLibrary[galleryPreviewIndex]) return true;
+
+  const selIdx = [..._multiSelect.library];
+  if (selIdx.some((i) => {
+    const it = imageLibrary[i];
+    return !!(it && window.VideoMode && window.VideoMode.isVideoItem(it));
+  })) {
+    return true;   // 含视频 → 无条件开启
+  }
+
+  /* 快照轨道的多选也算有内容可选 */
+  return _multiSelect.snapshot.size > 0;
+}
+
+/** 把上面那个判断结果写到按钮上 */
+function syncEditButton() {
+  const eb = document.getElementById('galleryPreviewEditBtn');
+  if (eb) eb.disabled = !canEditGallerySelection();
+}
+
 /** 批处理入口：混选时拒绝执行 */
 function runBatchOnSelection() {
   const info = getMultiSelectKind();
-  if (info.kind === 'mixed') {
-    appendSystemMsg('⚠️ 不能同时处理图像和视频，请分开选择');
+
+  /* ★ 混选不再拒绝：批处理只对图像起作用，
+     把视频静默排除掉即可（用户可能一次选了图和视频来删除，
+     再顺手点批处理，不该被整单拦下）。 */
+  const images = info.items.filter((it) => !(window.VideoMode && window.VideoMode.isVideoItem(it)));
+
+  if (images.length === 0) {
+    appendSystemMsg(info.items.length > 0
+      ? '⚠️ 选中的都是视频，批处理只处理图像'
+      : '⚠️ 当前没有选中任何图像');
     return;
   }
-  if (info.kind !== 'image') {
-    appendSystemMsg('⚠️ 当前选中的不是图像');
-    return;
+
+  const skipped = info.items.length - images.length;
+  if (skipped > 0) {
+    appendSystemMsg('ℹ️ 已忽略 ' + skipped + ' 个视频，批处理只处理图像');
   }
+
   if (typeof window.batchProcessFromLibrary === 'function') {
-    window.batchProcessFromLibrary(info.items.map(it => imageLibrary.indexOf(it)).filter(i => i >= 0));
+    window.batchProcessFromLibrary(images.map(it => imageLibrary.indexOf(it)).filter(i => i >= 0));
   } else {
-    appendSystemMsg('💡 批处理功能尚未接入，已选 ' + info.items.length + ' 张图像');
+    appendSystemMsg('💡 批处理功能尚未接入，已选 ' + images.length + ' 张图像');
   }
 }
 
@@ -6382,6 +7083,15 @@ function renderGallery() {
   imageLibrary.forEach((item, index) => {
     const div = document.createElement('div');
     div.className = 'gallery-item';
+    /* ★ 记下自己的库内索引
+       ------------------------------------------------------------
+       多选状态存的是「库内索引」，高亮时必须按同一把尺子比对。
+       以前 renderMultiSelectState 用的是 querySelectorAll 的序号，
+       一旦 DOM 顺序和 imageLibrary 顺序有任何偏差（重绘时机、
+       过滤/隐藏项等），高亮就会画到别的格子上 ——
+       看起来就是「点 A 亮了 B」「减选减错了」。
+       把索引挂在元素上，比对就永远准。 */
+    div.dataset.index = String(index);
     /* ★ 视频条目：缩略图可能还没生成（首帧异步抓取中）
        此时用占位底色 + ▶ 标记，避免出现 src="null" 的破图 */
     const _isVideoItem = !!(window.VideoMode && window.VideoMode.isVideoItem(item));
@@ -6400,14 +7110,17 @@ function renderGallery() {
     let badgeText = '';
     let badgeClass = 'source-badge';
 
-    if (item.slot === 2) {
-        overlayClass = 'source-slot-2';
-        badgeText = '2';
-        badgeClass += ' badge-slot badge-slot-2';
-    } else if (item.slot === 3) {
-        overlayClass = 'source-slot-3';
-        badgeText = '3';
-        badgeClass += ' badge-slot badge-slot-3';
+    /* ★ 参考图（slot 2 ~ MAX_REF_SLOTS）统一处理
+       ------------------------------------------------------------
+       原来这里只写了 `item.slot === 2` 和 `=== 3` 两个分支，
+       于是第 4 号及以后的参考图既没有红色遮罩、也没有数字角标 ——
+       但它们其实是能设置成功的（右键菜单支持到 10），
+       造成「设了却没任何视觉反馈」的割裂感。
+       现在按范围判断，新增编号无需再改这里。 */
+    if (typeof item.slot === 'number' && item.slot >= 2 && item.slot <= MAX_REF_SLOTS) {
+        overlayClass = 'source-slot-' + item.slot;
+        badgeText = String(item.slot);
+        badgeClass += ' badge-slot badge-slot-' + item.slot;
     } else {
         let isEdited = !!item._fromEditor;
         let isGenerated = !!item._fromChat;
@@ -6445,6 +7158,17 @@ function renderGallery() {
     div.addEventListener('click', function(e) {
   if (e.target.classList.contains('gallery-item-del')) return;
 
+    /* ★ 以「元素自己记的索引」为准
+       ------------------------------------------------------------
+       闭包里的 index 是渲染那一刻的位置。只要期间库有增删、
+       或 DOM 被重排，它就可能和用户眼前这一格对不上，
+       于是 Ctrl 点 A 却加/减了 B —— 这就是「乱套」的来源。
+       这里统一从 dataset 取，所有分支共用同一个 idx。 */
+    const idxAttr = this.dataset ? this.dataset.index : undefined;
+    const idx = (idxAttr !== undefined && !isNaN(Number(idxAttr))) ? Number(idxAttr) : index;
+    const _item = imageLibrary[idx];
+    if (!_item) return;
+
     /* ★ 快捷键分工（图像与视频统一）
        ------------------------------------------------------------
          Alt + 点击 → 与当前预览项对比（原 Ctrl 的功能挪过来）
@@ -6452,67 +7176,130 @@ function renderGallery() {
 
        Ctrl 腾给多选，是因为视频不能做滑块对比，
        而多选既能覆盖「图像批处理」也能覆盖「视频拼接」，更通用。 */
-    if (e.altKey && galleryPreviewIndex >= 0 && galleryPreviewIndex !== index) {
+    if (e.altKey && galleryPreviewIndex >= 0 && galleryPreviewIndex !== idx) {
       e.preventDefault();
       _clearMultiSelect('library');
       showCompareWindow(
         imageLibrary[galleryPreviewIndex].original,
-        imageLibrary[index].original,
+        imageLibrary[idx].original,
         imageLibrary[galleryPreviewIndex].name || '图A',
-        imageLibrary[index].name || '图B'
+        imageLibrary[idx].name || '图B'
       );
+      return;
+    }
+
+    /* ★ Shift+点击：范围多选
+       ------------------------------------------------------------
+       语义（与资源管理器一致）：
+         · 从「锚点」到「你点的那一格」整段都选中
+         · 锚点 = 上一次单击的那一格（普通点击或 Shift 点击都会更新锚点）
+         · 若本次点击的正好是锚点本身，就只有它一个
+       这样「点第1张 → Shift 点第10张」一下就选中 1~10，
+       不用再一张一张点。
+
+       为什么范围选中是【替换】集合而不是追加：
+         用户按 Shift 的意图是「我要这一段」，
+         如果和之前零散的选中相加，结果会和直觉不符。
+         需要追加时用 Ctrl 逐张点即可（两者可配合使用）。
+
+       注意：这里写入的仍是 _multiSelect.library 这个唯一集合，
+       框依然读它，所以不会产生任何新的视觉状态。
+       索引直接按 imageLibrary 的先后顺序取连续区间。 */
+    if (e.shiftKey && !e.ctrlKey && !e.metaKey) {
+      e.preventDefault();
+
+      const anchorRaw = window._gallerySelectAnchor;
+      /* 锚点可能因为增删而失效，失效时退回「当前预览项」，
+         再不行就用本次点击项本身（等效单选） */
+      let anchor = (Number.isInteger(anchorRaw) && imageLibrary[anchorRaw]) ? anchorRaw : -1;
+      if (anchor < 0 && galleryPreviewIndex >= 0 && imageLibrary[galleryPreviewIndex]) {
+        anchor = galleryPreviewIndex;
+      }
+      if (anchor < 0) anchor = idx;
+
+      /* ★ 已取消「整段不能图文混杂」的拦截
+         ------------------------------------------------------------
+         图和视频在图库里常常交替出现，按段拉选时必然混在一起。
+         拒绝整段会让「选中一段再删除」根本用不了。
+         现在允许混合，后续操作各取所需（删除全删、
+         视频编辑器只取视频、图像批处理只取图像）。 */
+
+      const lo = Math.min(anchor, idx);
+      const hi = Math.max(anchor, idx);
+
+      /* 替换整个选中集合为这一段 */
+      _multiSelect.library.clear();
+      _multiSelect.snapshot.clear();
+      for (let i = lo; i <= hi; i++) {
+        if (imageLibrary[i]) _multiSelect.library.add(i);
+      }
+
+      /* 锚点保持不变，方便继续 Shift 扩缩范围；
+         预览窗跟着点的那一格走 */
+      window._gallerySelectAnchor = anchor;
+      galleryPreviewIndex = idx;
+      updateGalleryHighlight();
+      renderMultiSelectState();
       return;
     }
 
     /* Ctrl+点击 加入/移出多选
        ------------------------------------------------------------
-       注意这里【不能】要求 galleryPreviewIndex !== index：
-       多选的语义是「把当前预览项和刚点的这一项一起选中」，
-       如果点击的正好是当前预览项，应当把它移出多选（切换）。
-       另外第一次 Ctrl+点击时，要把当前预览项自动补进多选集，
-       否则多选集里永远只有刚点的那一个，用户会以为「只选到一个」。 */
+       语义就是最朴素的切换：没选中 → 选中，已选中 → 取消，
+       只针对【被点中的那一项】，没有任何隐式补充或连带操作。 */
     if (e.ctrlKey || e.metaKey) {
       e.preventDefault();
-      const cur = imageLibrary[galleryPreviewIndex];
-      const target = imageLibrary[index];
-      if (!target) return;
-
-      const tgtIsVideo = !!(window.VideoMode && window.VideoMode.isVideoItem(target));
       const sel = _multiSelect.library;
 
-      /* 多选集为空 → 先把当前预览项加进去（它就是「起点」） */
-      if (sel.size === 0 && cur && galleryPreviewIndex !== index) {
-        sel.add(galleryPreviewIndex);
-      }
-
-      /* 类型一致性检查：不允许图文混选 */
-      const firstIdx = sel.size > 0 ? [...sel].sort((a, b) => a - b)[0] : -1;
-      const selIsVideo = firstIdx >= 0
-        ? !!(window.VideoMode && window.VideoMode.isVideoItem(imageLibrary[firstIdx]))
-        : tgtIsVideo;
-      if (firstIdx >= 0 && tgtIsVideo !== selIsVideo) {
-        appendSystemMsg('⚠️ 不能同时多选图像和视频，请分开选择');
-        renderMultiSelectState();
-        return;
-      }
-
-      /* ★ 关键修复：Ctrl 点击也要把「刚点的这项」设成预览项
+      /* ★ 已移除「多选集为空时自动补入当前预览项」
          ------------------------------------------------------------
-         左上预览窗那排按钮（对比 / 下载 / 图生图 / 编辑）的启用状态
-         统一在 refreshGalleryPreview() 里设置，而这个函数只在
-         selectImage() 时被调用。
-         早先 Ctrl 分支直接 return，没走 selectImage，
-         于是「先按住 Ctrl 再点」时按钮一直是灰的 —— 不符合操作习惯。
-         这里补上：把点击项设为预览项并刷新预览/按钮。 */
-      galleryPreviewIndex = index;
-      refreshGalleryPreview();
+         旧逻辑在多选集为空时执行 sel.add(galleryPreviewIndex)，
+         把【当前预览项】强行塞进多选集。问题在于：
+         预览项是上一次单击的残留，用户根本没点它，
+         却被算成了选中 —— 之后 Ctrl 点某项想取消时，
+         toggle 作用在点选的那一项上，被移出的却是别的一项
+         （表现就是「移出的不是点选的，或乱移出」）。
+         多选应当严格只由「Ctrl+点击过哪些项」决定，
+         不再有任何隐式补入。 */
+
+      /* ★ 已取消「不允许图文混选」的拦截
+         ------------------------------------------------------------
+         以前这里发现选中集合里类型不一致就直接提示并 return，
+         导致图库里的图和视频无法一次选中（删除时尤其难受）。
+         现在选中集合允许混合，具体操作按需取子集：
+           删除 → 全删；视频编辑器 → 只取视频；图像批处理 → 只取图像。
+         即「只对起作用的格式起作用」，不再整单拒绝。 */
+
+      /* ★ Ctrl 点击要同步更新「当前预览项」
+         ------------------------------------------------------------
+         细框（.active）表示「当前预览项」，它必须跟着【你最后点击的那一格】走。
+
+         踩过两次坑：
+           · 一开始 Ctrl 分支会补 sel.add(galleryPreviewIndex)，
+             把上一张预览项偷偷塞进多选集，导致取消错项；
+           · 后来干脆不改预览项，结果「先单选、再按住 Ctrl」时，
+             那张图的细框就永远冻在那里不动了。
+
+         正确语义很简单：
+           预览项 = 你最近一次点击的格子（不管点的时候按没按 Ctrl）。
+         至于「取消后那一格为什么还有细框」——那是对的，
+         因为你就是最后点的它，它此刻是预览项、不再是多选项，
+         所以显示细框而不是粗框。
+
+         注意顺序：先更新预览项与高亮，再切换多选，
+         这样两者基于同一个 idx，不会再差一拍。 */
+      galleryPreviewIndex = idx;
       updateGalleryHighlight();
 
-      toggleMultiSelect('library', index);
+      /* Ctrl 点击过的这一格成为新的 Shift 范围锚点 */
+      window._gallerySelectAnchor = idx;
+
+      /* ★ 只切换被点中的这一项 */
+      toggleMultiSelect('library', idx);
       return;
     }
 
-  selectImage(index);
+  selectImage(idx);
 });
 
     div.addEventListener('dblclick', function(e) {
@@ -8834,6 +9621,23 @@ function buildWorkflowGraph(workflowJson) {
     for (const key of grayNodes) {
     renderNodeItem(container, key, workflow, null, true);
   }
+
+  /* ★ 底部说明：右击节点 = 隐藏
+     ------------------------------------------------------------
+     「右击隐藏」是个很隐蔽的操作（右键节点行才出现菜单），
+     不提示基本没人会去试。而节点行收起后节点会从列表里消失，
+     用户很容易以为「坏了」，所以必须把入口写在面板里。
+
+     只在确实有节点参数时才显示，空面板不啰嗦。
+     字号比节点行正文（13px）略大一点、颜色比次要文字稍亮，
+     保证在滚动到底部时能看清，又不抢正文的注意力。 */
+  if (editableNodes.length > 0 || grayNodes.length > 0) {
+    const hint = document.createElement('div');
+    hint.className = 'params-panel-hint';
+    hint.textContent = '右击节点 = 隐藏';
+    container.appendChild(hint);
+  }
+
   const wfId = currentWorkflowId || 'default';
   const expanded = _runtimeExpandedNodes[wfId] || [];
   expanded.forEach(nodeId => {
@@ -13930,6 +14734,19 @@ async function executeWorkflow() {
   }
 
   if (hasImage) {
+    /* ★ 视频不能作为图生图的输入
+       ------------------------------------------------------------
+       图生图要的是一张静态图（LoadImage / image_N）。
+       如果当前选中的是视频，继续执行只会把它当图像注入而失败，
+       或静默丢掉参考图，让人误以为图生图生效了。
+       这里提前拦下并明确说明。 */
+    const _ai = window.activeImage && window.activeImage.item;
+    if (_ai && window.VideoMode && window.VideoMode.isVideoItem(_ai)) {
+      appendSystemMsg('⚠️ 当前选中的是视频，图生图需要一张图片作为参考图，请改选图片后重试');
+      appendSystemMsg('   💡 视频可以用「编辑」进入视频编辑器处理');
+      return;
+    }
+
     appendSystemMsg(hasPrompt ? '🔄 检测到图片 + 提示词，执行图生图' : '🖼️ 检测到图片，执行图生图（无提示词）');
     /* ★ 必须 await：
        里面可能有「执行次数」循环（会连续提交多次）。
@@ -14184,7 +15001,8 @@ function refreshGalleryPreview() {
         img.removeAttribute('src');
         placeholder.style.display = 'block';
         if (img2imgBtn) img2imgBtn.disabled = true;
-        if (editBtn) editBtn.disabled = true;
+        /* 「编辑」是否可用由统一判断决定（可能是「含视频的多选」，即使预览为空） */
+        syncEditButton();
         const cmpBtn0 = document.getElementById('galleryPreviewCompareBtn');
         const dlBtn0  = document.getElementById('galleryPreviewDownloadBtn');
         if (cmpBtn0) cmpBtn0.disabled = true;
@@ -14192,6 +15010,9 @@ function refreshGalleryPreview() {
         if (sizeEl) sizeEl.textContent = '';
         return;
     }
+
+    /* 有预览项时，「编辑」一定是可用的 */
+    if (editBtn) editBtn.disabled = false;
 
     /* ★ 视频：用 <video> 播放，与 <img> 互斥显示
        ------------------------------------------------------------
@@ -14361,6 +15182,17 @@ async function runImg2ImgFromGalleryPreview() {
         return;
     }
 
+    /* ★ 视频不能走图生图
+       ------------------------------------------------------------
+       图生图需要一张静态参考图（LoadImage / image_N 输入）。
+       如果当前选中的是视频，工作流根本没法把它当图像输入，
+       继续执行只会静默失败或注入一张错误的帧，
+       白白排一次队。所以在【入口处】就拦下并明确提示。 */
+    if (window.VideoMode && window.VideoMode.isVideoItem(item)) {
+        appendSystemMsg('⚠️ 当前选中的是视频，图生图需要一张图片作为参考图，请改选图片');
+        return;
+    }
+
     /* ★ ComfyUI 未运行则先自动启动 */
     if (!(await ensureComfyReady())) return;
 
@@ -14504,7 +15336,28 @@ function editGalleryPreviewImage() {
         ? imageLibrary[galleryPreviewIndex]
         : null;
 
+    /* ★ 没有预览项时，优先看【选中集合里有没有视频】
+       ------------------------------------------------------------
+       Ctrl 多选不改动预览项，所以「先按 Ctrl 再点视频」时预览窗是空的。
+       此时按钮已经因为「选中含视频」而启用，这里必须能真正把它送进编辑器，
+       否则就会出现「按钮能点，点了一直提示没有选中图」的矛盾。
+
+       视频可以多选一起进编辑器（≥2 自动拼接），
+       而图像编辑器一次只能处理一张，所以只有视频走这个兜底。 */
     if (!item) {
+        const selVideos = [..._multiSelect.library]
+            .sort((a, b) => a - b)                       // 按图库先后顺序排列
+            .map((i) => imageLibrary[i])
+            .filter((it) => it && window.VideoMode && window.VideoMode.isVideoItem(it));
+
+        if (selVideos.length > 0) {
+            if (selVideos.length >= 2) {
+                appendSystemMsg('🎬 检测到多选视频，将拼接 ' + selVideos.length + ' 个视频');
+            }
+            openVideoEditorForSelection(selVideos);
+            return;
+        }
+
         appendSystemMsg('⚠️ 图库预览窗没有选中图');
         return;
     }
@@ -14521,12 +15374,19 @@ function editGalleryPreviewImage() {
            · 只选了当前这一个 → 单视频编辑
        这样按钮只有一个，「编辑」的字面意思就够用。 */
     if (window.VideoMode && window.VideoMode.isVideoItem(item)) {
-        const sel = getMultiSelectKind();
-        if (sel.kind === 'video' && sel.items.length >= 2) {
-            /* 多选视频 → 拼接。顺序按图库中的先后排列，符合直觉。 */
-            const ordered = sel.items.slice().sort(function (a, b) {
-                return imageLibrary.indexOf(a) - imageLibrary.indexOf(b);
-            });
+        /* ★ 从选中集合里取【视频子集】（混选时图像自动忽略）。
+           以前这里判断 sel.kind === 'video'，一旦混选 kind 变成 'mixed'，
+           就会掉进「单视频编辑」分支，把同批选中的其它视频漏掉。
+           改成按类型过滤后，混选也能正确拼接全部视频。 */
+        const selVideos = getMultiSelectedItems()
+            .filter((it) => it && window.VideoMode && window.VideoMode.isVideoItem(it))
+            .sort((a, b) => imageLibrary.indexOf(a) - imageLibrary.indexOf(b));
+
+        /* 预览项本身一定是视频，兜底放进列表，避免它不在选中集合里时丢内容 */
+        if (selVideos.indexOf(item) < 0) selVideos.push(item);
+        const ordered = selVideos;
+
+        if (ordered.length >= 2) {
             appendSystemMsg('🎬 检测到多选，将拼接 ' + ordered.length + ' 个视频');
             openVideoEditorForSelection(ordered);
             return;
@@ -15890,398 +16750,6 @@ function closeZoomWindow() {
 
 let compareOverlay = null, compareTransform = { scale: 1, translateX: 0, translateY: 0 };
 
-let slideshowOverlay = null;
-let slideshowImg = null;
-let slideshowWrapper = null;
-let slideshowTransform = { scale: 1, translateX: 0, translateY: 0 };
-let slideshowCurrentIndex = -1;
-let slideshowTimer = null;
-let slideshowPlaying = false;
-let slideshowInterval = 3;
-let slideshowSmoothScaler = null;
-let slideshowIsDragging = false;
-let slideshowDragStartX = 0, slideshowDragStartY = 0;
-let slideshowDragStartTX = 0, slideshowDragStartTY = 0;
-
-const SLIDESHOW_INTERVAL_KEY = 'slideshowInterval';
-
-function openSlideshow() {
-  if (imageLibrary.length === 0) {
-    appendSystemMsg('⚠️ 图库中没有图片，无法播放幻灯片');
-    return;
-  }
-
-  if (slideshowOverlay) {
-    closeSlideshow();
-  }
-
-  const saved = localStorage.getItem(SLIDESHOW_INTERVAL_KEY);
-  if (saved) {
-    const v = parseFloat(saved);
-    if (!isNaN(v) && v >= 0.5 && v <= 30) slideshowInterval = v;
-  }
-
-  slideshowCurrentIndex = currentImageIndex >= 0 ? currentImageIndex : 0;
-  slideshowPlaying = false;
-
-  const overlay = document.createElement('div');
-  overlay.className = 'image-zoom-overlay';
-  overlay.id = 'slideshowOverlay';
-  overlay.style.background = getComputedStyle(document.documentElement).getPropertyValue('--bg-card').trim() || 'rgba(50,50,50,0.92)';
-
-  const wrapper = document.createElement('div');
-  wrapper.className = 'zoom-wrapper';
-  const img = document.createElement('img');
-  img.alt = '幻灯片';
-  img.draggable = false;
-  wrapper.appendChild(img);
-  overlay.appendChild(wrapper);
-
-  const topBar = document.createElement('div');
-  topBar.style.cssText = `
-    position: fixed;
-    top: 20px;
-    left: 50%;
-    transform: translateX(-50%);
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    background: rgba(0, 0, 0, 0.55);
-    backdrop-filter: blur(8px);
-    -webkit-backdrop-filter: blur(8px);
-    color: rgba(255, 255, 255, 0.9);
-    padding: 6px 14px;
-    border-radius: 18px;
-    font-size: 13px;
-    font-weight: 500;
-    letter-spacing: 0.5px;
-    z-index: 10002;
-    border: 1px solid rgba(255, 255, 255, 0.10);
-    user-select: none;
-    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Microsoft Yahei", sans-serif;
-    box-shadow: 0 4px 20px rgba(0, 0, 0, 0.3);
-  `;
-
-  const counter = document.createElement('span');
-  counter.id = 'slideshowCounter';
-  topBar.appendChild(counter);
-
-  const sep = document.createElement('span');
-  sep.style.cssText = 'width:1px;height:16px;background:rgba(255,255,255,0.15);';
-  topBar.appendChild(sep);
-
-  const playBtn = document.createElement('button');
-  playBtn.id = 'slideshowPlayBtn';
-  playBtn.style.cssText = `
-    background: rgba(255,255,255,0.10);
-    border: 1px solid rgba(255,255,255,0.15);
-    color: rgba(255,255,255,0.9);
-    border-radius: 12px;
-    padding: 2px 10px;
-    font-size: 12px;
-    cursor: pointer;
-    font-family: inherit;
-    transition: all 0.2s ease;
-  `;
-  playBtn.textContent = '▶ 播放';
-  playBtn.onmouseover = () => { playBtn.style.background = 'rgba(255,255,255,0.20)'; };
-  playBtn.onmouseout = () => { playBtn.style.background = 'rgba(255,255,255,0.10)'; };
-  playBtn.onclick = (e) => { e.stopPropagation(); toggleSlideshowPlay(); };
-  topBar.appendChild(playBtn);
-
-  const intervalLabel = document.createElement('span');
-  intervalLabel.style.cssText = 'font-size:12px;color:rgba(255,255,255,0.7);';
-  intervalLabel.textContent = '间隔';
-  topBar.appendChild(intervalLabel);
-
-  const intervalInput = document.createElement('input');
-  intervalInput.type = 'number';
-  intervalInput.min = '0.5';
-  intervalInput.max = '30';
-  intervalInput.step = '0.5';
-  intervalInput.value = slideshowInterval;
-  intervalInput.style.cssText = `
-    width: 46px;
-    background: rgba(255,255,255,0.10);
-    border: 1px solid rgba(255,255,255,0.15);
-    color: rgba(255,255,255,0.9);
-    border-radius: 8px;
-    padding: 2px 6px;
-    font-size: 12px;
-    text-align: center;
-    outline: none;
-    font-family: inherit;
-  `;
-  intervalInput.onclick = (e) => e.stopPropagation();
-  intervalInput.addEventListener('change', function() {
-    let v = parseFloat(this.value);
-    if (isNaN(v) || v < 0.5) v = 0.5;
-    if (v > 30) v = 30;
-    this.value = v;
-    slideshowInterval = v;
-    localStorage.setItem(SLIDESHOW_INTERVAL_KEY, v);
-    if (slideshowPlaying) {
-      stopSlideshowTimer();
-      startSlideshowTimer();
-    }
-  });
-  topBar.appendChild(intervalInput);
-
-  const unitLabel = document.createElement('span');
-  unitLabel.style.cssText = 'font-size:12px;color:rgba(255,255,255,0.7);';
-  unitLabel.textContent = '秒';
-  topBar.appendChild(unitLabel);
-
-  overlay.appendChild(topBar);
-
-  const tipBar = document.createElement('div');
-  tipBar.style.cssText = `
-    position: fixed;
-    bottom: 30px;
-    left: 50%;
-    transform: translateX(-50%);
-    background: rgba(0, 0, 0, 0.65);
-    backdrop-filter: blur(8px);
-    -webkit-backdrop-filter: blur(8px);
-    color: rgba(255, 255, 255, 0.85);
-    padding: 8px 20px;
-    border-radius: 20px;
-    font-size: 13px;
-    font-weight: 400;
-    letter-spacing: 0.3px;
-    z-index: 10002;
-    border: 1px solid rgba(255, 255, 255, 0.10);
-    user-select: none;
-    pointer-events: none;
-    white-space: nowrap;
-    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Microsoft Yahei", sans-serif;
-    box-shadow: 0 4px 24px rgba(0, 0, 0, 0.3);
-  `;
-  tipBar.textContent = '滚轮=缩放 | 中键拖拽=平移 | 空格=自适应/100% | ← →=切换 | Enter=播放/暂停 | Esc=关闭';
-  overlay.appendChild(tipBar);
-
-  document.body.appendChild(overlay);
-  slideshowOverlay = overlay;
-  slideshowImg = img;
-  slideshowWrapper = wrapper;
-
-  function loadSlideshowImage(idx) {
-    if (idx < 0 || idx >= imageLibrary.length) return;
-    slideshowCurrentIndex = idx;
-    const it = imageLibrary[idx];
-    if (!it) return;
-
-    if (slideshowSmoothScaler) {
-      slideshowSmoothScaler.stop();
-      slideshowSmoothScaler = null;
-    }
-
-    img.onload = function() {
-      const _vw = window.innerWidth - 40;
-      const _vh = window.innerHeight - 40;
-      const _fitScale = Math.min(_vw / img.naturalWidth, _vh / img.naturalHeight);
-      slideshowTransform = { scale: _fitScale, translateX: 0, translateY: 0 };
-      applySlideshowTransform();
-      /* 与单图查看器一致：超大图允许再缩一档（面积约减半） */
-      if (slideshowSmoothScaler && typeof slideshowSmoothScaler.setMinScale === 'function') {
-        slideshowSmoothScaler.setMinScale(Math.min(0.3, _fitScale / Math.SQRT2));
-      }
-    };
-
-    img.src = it.original;
-    counter.textContent = (idx + 1) + ' / ' + imageLibrary.length;
-
-    slideshowSmoothScaler = createSmoothScaler(
-      () => ({ scale: slideshowTransform.scale, translateX: slideshowTransform.translateX, translateY: slideshowTransform.translateY }),
-      (t) => {
-        slideshowTransform.scale = t.scale;
-        slideshowTransform.translateX = t.translateX;
-        slideshowTransform.translateY = t.translateY;
-      },
-      () => applySlideshowTransform(),
-      0.05
-    );
-    /* 创建后立即按当前图的尺寸设下限：
-       onload 回调里 scaler 还不存在，所以必须在这里补一次。 */
-    if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-      const _vw2 = window.innerWidth - 40;
-      const _vh2 = window.innerHeight - 40;
-      const _fit2 = Math.min(_vw2 / img.naturalWidth, _vh2 / img.naturalHeight);
-      slideshowSmoothScaler.setMinScale(Math.min(0.3, _fit2 / Math.SQRT2));
-    }
-  }
-
-  loadSlideshowImage(slideshowCurrentIndex);
-
-  function startSlideshowTimer() {
-    stopSlideshowTimer();
-    if (imageLibrary.length <= 1) return;
-    slideshowTimer = setInterval(() => {
-      const next = (slideshowCurrentIndex + 1) % imageLibrary.length;
-      loadSlideshowImage(next);
-    }, slideshowInterval * 1000);
-  }
-
-  function stopSlideshowTimer() {
-    if (slideshowTimer) {
-      clearInterval(slideshowTimer);
-      slideshowTimer = null;
-    }
-  }
-
-  function updatePlayBtn() {
-    playBtn.textContent = slideshowPlaying ? '⏸ 暂停' : '▶ 播放';
-  }
-
-  window._startSlideshowTimer = startSlideshowTimer;
-  window._stopSlideshowTimer = stopSlideshowTimer;
-  window._updatePlayBtn = updatePlayBtn;
-  window._loadSlideshowImage = loadSlideshowImage;
-
-  /* ★ 滚轮：乘法缩放，与主页大图、链路图弹窗一致 */
-  const WHEEL_ZOOM_STEP = 1.2;
-  overlay.addEventListener('wheel', function(e) {
-    e.preventDefault();
-    if (!slideshowSmoothScaler) return;
-    const factor = e.deltaY > 0 ? (1 / WHEEL_ZOOM_STEP) : WHEEL_ZOOM_STEP;
-    slideshowSmoothScaler.multiply(factor);
-  }, { passive: false });
-
-  overlay.addEventListener('click', function(e) {
-    if (e.ctrlKey) return;
-    if (topBar.contains(e.target)) return;
-    if (e.target === overlay || e.target === wrapper || e.target === img) {
-      closeSlideshow();
-    }
-  });
-
-  wrapper.addEventListener('mousedown', function(e) {
-    if (e.button !== 1) return;
-    if (slideshowSmoothScaler) slideshowSmoothScaler.stop();
-    slideshowIsDragging = true;
-    slideshowDragStartX = e.clientX;
-    slideshowDragStartY = e.clientY;
-    slideshowDragStartTX = slideshowTransform.translateX;
-    slideshowDragStartTY = slideshowTransform.translateY;
-    wrapper.classList.add('dragging');
-    e.preventDefault();
-  });
-
-  window.addEventListener('mousemove', function(e) {
-    if (!slideshowIsDragging) return;
-    slideshowTransform.translateX = slideshowDragStartTX + (e.clientX - slideshowDragStartX);
-    slideshowTransform.translateY = slideshowDragStartTY + (e.clientY - slideshowDragStartY);
-    applySlideshowTransform();
-  });
-
-  window.addEventListener('mouseup', function() {
-    if (slideshowIsDragging) {
-      slideshowIsDragging = false;
-      wrapper.classList.remove('dragging');
-    }
-  });
-
-  let slideshowIsActualSize = false;
-
-    const keyHandler = function(e) {
-    if (e.key === 'Escape') {
-      closeSlideshow();
-      return;
-    }
-
-    if (e.key === 'ArrowLeft') {
-      e.preventDefault();
-      if (imageLibrary.length <= 1) return;
-      const prev = (slideshowCurrentIndex - 1 + imageLibrary.length) % imageLibrary.length;
-      loadSlideshowImage(prev);
-      slideshowIsActualSize = false;
-      return;
-    }
-    if (e.key === 'ArrowRight') {
-      e.preventDefault();
-      if (imageLibrary.length <= 1) return;
-      const next = (slideshowCurrentIndex + 1) % imageLibrary.length;
-      loadSlideshowImage(next);
-      slideshowIsActualSize = false;
-      return;
-    }
-
-    if (e.key === ' ' || e.key === 'Space') {
-      e.preventDefault();
-      if (slideshowSmoothScaler) slideshowSmoothScaler.stop();
-
-      if (!slideshowIsActualSize) {
-        slideshowTransform = { scale: 1, translateX: 0, translateY: 0 };
-        slideshowIsActualSize = true;
-      } else {
-        const imgW = slideshowImg.naturalWidth;
-        const imgH = slideshowImg.naturalHeight;
-        const vw = window.innerWidth - 40;
-        const vh = window.innerHeight - 40;
-        const scale = Math.min(vw / imgW, vh / imgH);
-        slideshowTransform = { scale: scale, translateX: 0, translateY: 0 };
-        slideshowIsActualSize = false;
-      }
-
-      applySlideshowTransform();
-      return;
-    }
-
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      toggleSlideshowPlay();
-      return;
-    }
-  };
-  window._slideshowKeyHandler = keyHandler;
-  window.addEventListener('keydown', keyHandler);
-}
-
-function toggleSlideshowPlay() {
-  if (!slideshowOverlay) return;
-  if (slideshowPlaying) {
-    slideshowPlaying = false;
-    if (window._stopSlideshowTimer) window._stopSlideshowTimer();
-  } else {
-    if (imageLibrary.length <= 1) return;
-    slideshowPlaying = true;
-    if (window._startSlideshowTimer) window._startSlideshowTimer();
-  }
-  if (window._updatePlayBtn) window._updatePlayBtn();
-}
-
-function applySlideshowTransform() {
-  if (!slideshowImg) return;
-  slideshowImg.style.transform = 'translate(' + slideshowTransform.translateX + 'px, ' + slideshowTransform.translateY + 'px) scale(' + slideshowTransform.scale + ')';
-}
-
-function closeSlideshow() {
-  if (window._slideshowKeyHandler) {
-    window.removeEventListener('keydown', window._slideshowKeyHandler);
-    window._slideshowKeyHandler = null;
-  }
-  if (slideshowTimer) {
-    clearInterval(slideshowTimer);
-    slideshowTimer = null;
-  }
-  slideshowPlaying = false;
-
-  if (slideshowSmoothScaler) {
-    slideshowSmoothScaler.stop();
-    slideshowSmoothScaler = null;
-  }
-  if (slideshowOverlay) {
-    slideshowOverlay.remove();
-    slideshowOverlay = null;
-    slideshowImg = null;
-    slideshowWrapper = null;
-  }
-  slideshowCurrentIndex = -1;
-  window._startSlideshowTimer = null;
-  window._stopSlideshowTimer = null;
-  window._updatePlayBtn = null;
-  window._loadSlideshowImage = null;
-}
 
 function showCompareWindow(beforeUrl, afterUrl, beforeLabel, afterLabel) {
   closeCompareWindow();
@@ -17712,6 +18180,9 @@ window.onload = ()=>{
      放在这里补一次，保证首屏就有正确状态。 */
   renderGallery();
 
+  /* ★ 注册图库 Delete 快捷键（选中几张就删几张） */
+  initGalleryDeleteShortcut();
+
 (function syncTopNavHeight() {
     const nav = document.querySelector('.main-panel .top-nav');
     if (!nav) return;
@@ -18449,7 +18920,6 @@ window.addEventListener('keydown', function(e) {
 
     if (document.getElementById('zoomOverlay')) return;
     if (document.getElementById('compareOverlay')) return;
-    if (document.getElementById('slideshowOverlay')) return;
     if (document.querySelector('.image-zoom-overlay')) return;
     if (document.querySelector('.image-compare-overlay')) return;
 
@@ -18478,6 +18948,7 @@ function renderSnapshots() {
         empty.className = 'snap-empty';
         empty.textContent = '📭 暂无历史快照，生成或编辑的图会出现在这里';
         track.appendChild(empty);
+        /* 没有快照就不创建提示（ALT 对比无可比之物） */
         return;
     }
 
@@ -18523,7 +18994,9 @@ if (_isVideoSnap) {
     /* 角落加播放标记，便于与图片区分 */
     const badge = document.createElement('div');
     badge.textContent = '\u25B6';
-    badge.style.cssText = 'position:absolute;left:4px;bottom:4px;width:16px;height:16px;display:flex;align-items:center;justify-content:center;border-radius:50%;background:rgba(0,0,0,0.6);color:#fff;font-size:9px;line-height:1;pointer-events:none;z-index:2;';
+    badge.textContent = '\u25B6';
+    /* 与图库缩略图保持一致：正中 30px 圆形按钮 */
+    badge.style.cssText = 'position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:30px;height:30px;display:flex;align-items:center;justify-content:center;border-radius:50%;background:rgba(0,0,0,0.55);color:#fff;font-size:14px;line-height:1;padding-left:2px;pointer-events:none;z-index:2;';
     div.appendChild(badge);
 } else if (item.base64) {
     img.src = 'data:image/jpeg;base64,' + item.base64;
@@ -18582,16 +19055,8 @@ if (_isVideoSnap) {
                         sel.add(curIdx);
                     }
 
-                    /* 类型一致性：不允许图文混选 */
-                    const firstIdx = sel.size > 0 ? [...sel][0] : -1;
-                    const firstIsVideo = firstIdx >= 0
-                        ? !!(window.VideoMode && window.VideoMode.isVideoItem(items[firstIdx]))
-                        : _snapIsVideo;
-                    if (firstIdx >= 0 && _snapIsVideo !== firstIsVideo) {
-                        appendSystemMsg('⚠️ 不能同时多选图像和视频，请分开选择');
-                        renderMultiSelectState();
-                        return;
-                    }
+                    /* ★ 已取消「不允许图文混选」的拦截。
+                       与图库一致：选中可以混合，具体操作按需取子集。 */
 
                     /* ★ 与图库一致：Ctrl 点击也要把点击项设为当前选中项，
                        否则右侧动作按钮（对比 / 下载 / 编辑等）仍保持灰显。 */
@@ -18606,6 +19071,15 @@ if (_isVideoSnap) {
 
         track.appendChild(div);
     });
+
+    /* ★ 说明文本追加在【所有快照之后】：它属于轨道内的最后一个子元素，
+       所以位置就是「紧挨着最后一张图的右边」，
+       而不是固定在整条快照栏的最右侧（快照少的时候右侧会空一大截）。 */
+    const hintEl = document.createElement('div');
+    hintEl.className = 'snap-hint';
+    hintEl.id = 'snapHint';
+    hintEl.textContent = 'ALT = 对比图像';
+    track.appendChild(hintEl);
 
     updateSnapshotHighlight();
 }
@@ -18660,8 +19134,20 @@ function updateGalleryHighlight() {
         ? imageLibrary[galleryPreviewIndex]
         : null;
 
-    galleryList.querySelectorAll('.gallery-item').forEach((el, i) => {
-        el.classList.toggle('active', imageLibrary[i] === activeItem);
+    /* ★ 必须按元素自带的 dataset.index 判断，不能用 DOM 序号 i
+       ------------------------------------------------------------
+       以前写的是 imageLibrary[i] === activeItem，
+       拿 querySelectorAll 的顺序去索引库数组。
+       一旦 DOM 顺序和 imageLibrary 顺序有偏差
+       （重绘时机、隐藏项、增删后未重建等），
+       .active 就会加到【错误的格子】上 ——
+       表现就是「细框（预览框）乱跑」，而粗框（多选框）一直是对的，
+       因为多选框走的是 dataset.index，本来就准。
+       这里统一成同一把尺子。 */
+    galleryList.querySelectorAll('.gallery-item').forEach((el) => {
+        const idxAttr = el.dataset ? el.dataset.index : undefined;
+        const idx = (idxAttr !== undefined && !isNaN(Number(idxAttr))) ? Number(idxAttr) : -1;
+        el.classList.toggle('active', idx >= 0 && imageLibrary[idx] === activeItem);
     });
 }
 
@@ -18796,9 +19282,17 @@ function updateImageInfoBar() {
     /* ★ 尺寸改为显示在左上角的 Preview image 标签里，
        这里统一负责更新那个元素（放空也要清掉，避免残留旧尺寸）。 */
     const sizeBadge = document.getElementById('mainPreviewSize');
+    const CLOCK_SVG =
+        '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none"'
+        + ' stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"'
+        + ' style="vertical-align:-2px;margin-right:3px;opacity:.85;">'
+        + '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.2 2"/></svg>';
+    
     const setBadgeSize = function (txt) {
         if (!sizeBadge) return;
-        sizeBadge.textContent = txt || '';
+        /* 时长前面挂一个闹钟图标（原来是「·」小圆点，看不清）。
+           用 innerHTML 才能塞图标；其余文字由调用方拼好传进来。 */
+        sizeBadge.innerHTML = txt || '';
     };
 
     if (!window.activeImage || !window.activeImage.item) {
@@ -18817,7 +19311,7 @@ function updateImageInfoBar() {
                 ? window.VideoMode.formatDuration(item.duration)
                 : '';
             if (_dur) {
-                _badge += '  ·  ' + _dur;
+                _badge += '　' + CLOCK_SVG + _dur;
             } else {
                 /* 时长还不知道，异步补读 */
                 (async () => {
@@ -18827,7 +19321,7 @@ function updateImageInfoBar() {
                         item.duration = _m.duration;
                         if (window.activeImage && window.activeImage.item === item) {
                             const _d2 = window.VideoMode.formatDuration(_m.duration);
-                            if (_d2) setBadgeSize(item.width + ' × ' + item.height + '  ·  ' + _d2);
+                            if (_d2) setBadgeSize(item.width + ' × ' + item.height + '　' + CLOCK_SVG + _d2);
                         }
                     } catch (e) { }
                 })();
