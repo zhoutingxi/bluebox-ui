@@ -13,23 +13,29 @@ const VIDEO_EDITOR_HANDOFF_KEY = 'bluebox_video_editor_input';
 
 /**
  * 打开视频编辑器。
- * @param {Array} items 选中的图库/快照条目（必须全是视频）
+ * @param {Array} items 选中的图库/快照条目（可以混有图像，图像会被忽略）
  */
 function openVideoEditorForSelection(items) {
-    const list = (items && items.length ? items : getMultiSelectedItems()) || [];
-    if (list.length === 0) {
+    const all = (items && items.length ? items : getMultiSelectedItems()) || [];
+    if (all.length === 0) {
         appendSystemMsg('⚠️ 没有选中视频');
         return;
     }
 
-    /* 类型校验：混选直接拒绝 */
-    let nv = 0;
-    for (const it of list) {
-        if (window.VideoMode && window.VideoMode.isVideoItem(it)) nv++;
-    }
-    if (nv !== list.length) {
-        appendSystemMsg('⚠️ 不能同时处理图像和视频，请分开选择');
+    /* ★ 混选不再拒绝：视频编辑器只对视频起作用，
+       把图像静默排除即可。这样图库里图和视频交替出现时，
+       直接框选一段就能进编辑器，不用先拆出纯视频段。 */
+    const list = all.filter(function (it) {
+        return !!(it && window.VideoMode && window.VideoMode.isVideoItem(it));
+    });
+    const skipped = all.length - list.length;
+
+    if (list.length === 0) {
+        appendSystemMsg('⚠️ 选中的都是图像，视频编辑器只处理视频');
         return;
+    }
+    if (skipped > 0) {
+        appendSystemMsg('ℹ️ 已忽略 ' + skipped + ' 个图像，视频编辑器只处理视频');
     }
 
     const payload = {

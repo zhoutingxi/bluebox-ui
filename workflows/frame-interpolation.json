@@ -1,0 +1,137 @@
+{
+  "1": {
+    "inputs": {
+      "model_name": "rife_v4.26.safetensors"
+    },
+    "class_type": "FrameInterpolationModelLoader",
+    "_meta": {
+      "title": "加载帧插值模型",
+      "cnr_id": "comfy-core",
+      "ver": "0.42.0"
+    }
+  },
+  "2": {
+    "inputs": {
+      "multiplier": [
+        "9",
+        0
+      ],
+      "interp_model": [
+        "1",
+        0
+      ],
+      "images": [
+        "3",
+        0
+      ]
+    },
+    "class_type": "FrameInterpolate",
+    "_meta": {
+      "title": "帧插值",
+      "cnr_id": "comfy-core",
+      "ver": "0.42.0"
+    }
+  },
+  "3": {
+    "inputs": {
+      "video": [
+        "10",
+        0
+      ]
+    },
+    "class_type": "GetVideoComponents",
+    "_meta": {
+      "title": "获取视频元素",
+      "cnr_id": "comfy-core",
+      "ver": "0.42.0"
+    }
+  },
+  "5": {
+    "inputs": {
+      "fps": [
+        "8",
+        0
+      ],
+      "bit_depth": [
+        "3",
+        3
+      ],
+      "color_space": [
+        "3",
+        4
+      ],
+      "codec": "none",
+      "images": [
+        "2",
+        0
+      ],
+      "audio": [
+        "3",
+        1
+      ]
+    },
+    "class_type": "CreateVideo",
+    "_meta": {
+      "title": "创建视频",
+      "cnr_id": "comfy-core",
+      "ver": "0.42.0"
+    }
+  },
+  "8": {
+    "inputs": {
+      "expression": "a*b",
+      "values.a": [
+        "3",
+        2
+      ],
+      "values.b": [
+        "9",
+        0
+      ]
+    },
+    "class_type": "ComfyMathExpression",
+    "_meta": {
+      "title": "数学表达式",
+      "cnr_id": "comfy-core",
+      "ver": "0.42.0"
+    }
+  },
+  "9": {
+    "inputs": {
+      "value": 4
+    },
+    "class_type": "PrimitiveInt",
+    "_meta": {
+      "title": "整数",
+      "cnr_id": "comfy-core",
+      "ver": "0.42.0"
+    }
+  },
+  "10": {
+    "inputs": {},
+    "class_type": "LoadVideo",
+    "_meta": {
+      "title": "加载视频",
+      "cnr_id": "comfy-core",
+      "ver": "0.42.0"
+    }
+  },
+  "11": {
+    "inputs": {
+      "filename_prefix": "video/ComfyUI",
+      "format": "auto",
+      "format.codec": "auto",
+      "codec": "auto",
+      "video": [
+        "5",
+        0
+      ]
+    },
+    "class_type": "SaveVideo",
+    "_meta": {
+      "title": "保存视频",
+      "cnr_id": "comfy-core",
+      "ver": "0.42.0"
+    }
+  }
+}

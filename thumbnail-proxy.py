@@ -656,6 +656,122 @@ class ThumbHandler(BaseHTTPRequestHandler):
             self._json(500, {"ok": False, "error": str(e)})
 
 
+    def _handle_video_proxy(self):
+        """POST /video-proxy
+    
+        生成「预览友好版」视频：关键帧加密到每 0.5 秒一个。
+    
+        为什么需要：
+          ComfyUI 生成的视频关键帧极稀疏（实测 15 秒只有 2 个，
+          间隔 10.4 秒）。浏览器 <video> 不能像 Premiere 那样
+          直接定位任意帧，只能「从最近的关键帧顺序解码」。
+          拖到第 8 秒就要解 190 帧，拖动预览自然卡。
+    
+          把关键帧加密到 0.5 秒后，seek 只需解 12 帧，快十几倍。
+    
+        请求体：
+          { "input": "up_xxx" | "http://..." | "/video-file/xxx" }
+    
+        返回：
+          { "ok": true, "url": "/video-file/proxy_xxx.mp4", "elapsed": 3.2 }
+        """
+        try:
+            length = int(self.headers.get('Content-Length') or 0)
+            if length <= 0 or length > 64 * 1024:
+                self._json(400, {'ok': False, 'error': 'invalid body size'})
+                return
+            raw = self.rfile.read(length)
+            try:
+                req = json.loads(raw.decode('utf-8'))
+            except Exception as e:
+                self._json(400, {'ok': False, 'error': 'bad json: %s' % e})
+                return
+    
+            if video_edit is None:
+                self._json(500, {'ok': False, 'error': 'video_edit module not found'})
+                return
+    
+            inp = str(req.get('input') or '')
+            if not inp:
+                self._json(400, {'ok': False, 'error': 'no input'})
+                return
+    
+            out_dir = self.ensure_vedit_dir()
+    
+            # ---- 解析输入 ----
+            if inp.startswith('up_'):
+                local = None
+                for e2 in ('.mp4', '.webm', '.mkv', '.mov', '.m4v', '.avi'):
+                    cand = os.path.join(out_dir, inp + e2)
+                    if os.path.isfile(cand):
+                        local = cand
+                        break
+                if not local:
+                    self._json(400, {'ok': False, 'error': 'token not found: %s' % inp})
+                    return
+            elif inp.startswith('/video-file/'):
+                from urllib.parse import unquote as _uq
+                _name = _uq(inp[len('/video-file/'):])
+                if not _name or '/' in _name or '\\' in _name or '..' in _name:
+                    self._json(400, {'ok': False, 'error': 'bad filename'})
+                    return
+                local = os.path.join(out_dir, _name)
+                if not os.path.isfile(local):
+                    self._json(404, {'ok': False, 'error': 'file not found: %s' % _name})
+                    return
+            else:
+                target_url = inp
+                if inp.startswith('/'):
+                    target_url = 'http://127.0.0.1:8188' + inp
+                try:
+                    local = self._download_to_temp(target_url, out_dir)
+                except Exception as e:
+                    self._json(400, {'ok': False, 'error': 'download failed: %s' % e})
+                    return
+    
+            # ---- 转码：关键帧每 0.5 秒一个 ----
+            t0 = time.time()
+            info = video_edit.probe(local)
+            fps = float(info.get('fps') or 24)
+            gop = max(1, int(round(fps * 0.5)))
+    
+            ops = {
+                'crf': 20,
+                'fps': fps,
+                'resize_mode': 'fit',
+                'gop_override': gop,   # 见 video_edit.process_video 的读取
+            }
+    
+            result = video_edit.process_video(local, ops, out_dir)
+            fname = os.path.basename(result.get('path') or '')
+    
+            # 重命名成 proxy_ 前缀，便于识别与清理
+            final = 'proxy_' + uuid.uuid4().hex[:10] + '.mp4'
+            fpath = os.path.join(out_dir, fname)
+            fpath2 = os.path.join(out_dir, final)
+            if os.path.isfile(fpath):
+                try:
+                    os.replace(fpath, fpath2)
+                except Exception:
+                    import shutil
+                    shutil.copyfile(fpath, fpath2)
+    
+            self._json(200, {
+                'ok': True,
+                'url': '/video-file/' + final,
+                'gop': gop,
+                # ★ 回传源帧率：前端「导出帧率 = 跟随源」需要它，
+                #   否则只能让用户自己猜源视频是多少帧。
+                'src_fps': round(fps, 3),
+                'duration': result.get('duration'),
+                'elapsed': round(time.time() - t0, 2),
+            })
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            self._json(500, {'ok': False, 'error': str(e)})
+    
+    
     def _handle_video_frame(self):
         """POST /video-frame
     
@@ -756,7 +872,381 @@ class ThumbHandler(BaseHTTPRequestHandler):
             self._json(500, {'ok': False, 'error': str(e)})
     
     
-    def _handle_video_edit(self):
+    # ============================================================
+    #  ComfyUI 官方插帧工作流
+    # ------------------------------------------------------------
+    #  为什么单独做一个接口、而不是像以前那样在 video_edit 里用 numpy 算：
+    #    · ComfyUI 0.42+ 自带 FrameInterpolationModelLoader +
+    #      FrameInterpolate 两个官方节点，配合 RIFE 质量远好于手工实现；
+    #    · 用户已有可用的工作流 JSON（workflows/frame-interpolation.json），
+    #      这里只做「数据连通」，不复制任何插帧算法。
+    #
+    #  流程：
+    #    ① 用 /video-sequence 已有的能力把时间轴所有片段合成一个视频
+    #       （只有一段时直接用它，不重复编码）；
+    #    ② 把该视频放进 ComfyUI/input/，写入 LoadVideo 的 file；
+    #    ③ 把倍率写进 PrimitiveInt，模型名写进 FrameInterpolationModelLoader；
+    #    ④ 提交 /prompt，轮询 /history，取 SaveVideo 的产物；
+    #    ⑤ 回传 URL，前端把它加进左侧素材区。
+    #
+    #  节点是【按 class_type 定位】而不是写死节点 ID：
+    #    JSON 里节点编号可能被用户改动，按类型找更稳。
+    # ============================================================
+
+    WORKFLOW_FILE = 'frame-interpolation.json'
+
+    def _wf_path(self):
+        """工作流 JSON 的位置（项目目录下的 workflows/）。"""
+        base = os.path.dirname(os.path.abspath(__file__))
+        return os.path.join(base, 'workflows', self.WORKFLOW_FILE)
+
+    def _comfy_input_dir(self):
+        """ComfyUI 的 input 目录：LoadVideo 只能从这里选文件。"""
+        cands = []
+        # 1) 项目里记录的 ComfyUI 根目录
+        base = os.path.dirname(os.path.abspath(__file__))
+        for fn in ('comfy-root.txt', 'comfy-cache.txt'):
+            try:
+                with open(os.path.join(base, fn), 'r', encoding='utf-8') as f:
+                    r = f.read().strip()
+                if r:
+                    cands.append(os.path.join(r, 'ComfyUI', 'input'))
+                    cands.append(os.path.join(r, 'input'))
+            except Exception:
+                pass
+        # 2) 常见安装位置
+        cands.append(r'F:\ComfyUI_windows_portable\ComfyUI\input')
+        cands.append(r'C:\ComfyUI_windows_portable\ComfyUI\input')
+        for c in cands:
+            if os.path.isdir(c):
+                return c
+        return None
+
+    @staticmethod
+    def _comfy_nodes(model_name):
+        """把工作流里可配置的节点找出来（按 class_type）。"""
+        ids = {}
+        for nid, node in model_name.items():
+            ct = node.get('class_type')
+            if ct in ('LoadVideo', 'FrameInterpolationModelLoader',
+                      'PrimitiveInt', 'SaveVideo', 'FrameInterpolate'):
+                ids.setdefault(ct, []).append(nid)
+        return ids
+
+    def _comfy_models_dir(self):
+        """ComfyUI/models/frame_interpolation 目录。"""
+        inp = self._comfy_input_dir()          # …/ComfyUI/input
+        if not inp:
+            return None
+        models = os.path.join(os.path.dirname(inp), 'models', 'frame_interpolation')
+        return models if os.path.isdir(models) else None
+
+    def _handle_interp_models(self):
+        """GET /interp-models —— 列出可用的插帧模型。
+
+        直接扫描 ComfyUI/models/frame_interpolation，
+        与节点下拉框的数据源保持一致（节点也是从 folder_paths 取的）。
+        """
+        try:
+            d = self._comfy_models_dir()
+            if not d:
+                self._json(200, {'ok': True, 'models': [], 'error': '目录不存在'})
+                return
+            exts = ('.safetensors', '.pth', '.pt', '.ckpt', '.bin')
+            models = []
+            for fn in sorted(os.listdir(d)):
+                p = os.path.join(d, fn)
+                if os.path.isfile(p) and fn.lower().endswith(exts):
+                    models.append(fn)
+            self._json(200, {'ok': True, 'models': models, 'dir': d})
+        except Exception as e:
+            self._json(500, {'ok': False, 'error': str(e)})
+
+    def _handle_video_interp(self):
+        """POST /video-interp
+
+        职责刻意收窄：只做「ComfyUI 工作流」这一件事。
+        时间轴拼接交给前端复用 /video-sequence（与导出同一条路径），
+        这样片段语义（in/out/speed/fade…）只有一处实现，不会出现两边不一致。
+
+        请求体：
+          {
+            "video":      "/video-file/xxx.mp4"，    // 已合成好的视频（时间轴结果）
+            "multiplier": 2~8,
+            "model":      "rife_v4.26.safetensors"
+          }
+
+        返回：
+          { ok: true, url: "/view?filename=...&type=output", multiplier, elapsed }
+        """
+        t0 = time.time()
+        try:
+            length = int(self.headers.get('Content-Length') or 0)
+            if length <= 0 or length > 64 * 1024:
+                self._json(400, {'ok': False, 'error': 'invalid body size'})
+                return
+            req = json.loads(self.rfile.read(length).decode('utf-8'))
+
+            video_ref = str(req.get('video') or '').strip()
+            if not video_ref:
+                self._json(400, {'ok': False, 'error': 'no video'})
+                return
+
+            try:
+                multiplier = int(req.get('multiplier') or 2)
+            except Exception:
+                multiplier = 2
+            # FrameInterpolate 节点本身支持 2~16，按钮需求收窄到 2~8
+            multiplier = max(2, min(8, multiplier))
+
+            model_name = str(req.get('model') or '').strip()
+
+            wf_path = self._wf_path()
+            if not os.path.isfile(wf_path):
+                self._json(500, {'ok': False, 'error': '工作流文件缺失: %s' % wf_path})
+                return
+            with open(wf_path, 'r', encoding='utf-8') as f:
+                wf = json.load(f)
+
+            ids = self._comfy_nodes(wf)
+            for k in ('LoadVideo', 'FrameInterpolationModelLoader', 'PrimitiveInt', 'SaveVideo'):
+                if not ids.get(k):
+                    self._json(500, {'ok': False, 'error': '工作流缺少 %s 节点' % k})
+                    return
+
+            input_dir = self._comfy_input_dir()
+            if not input_dir:
+                self._json(500, {'ok': False, 'error': '找不到 ComfyUI/input 目录'})
+                return
+
+            out_dir = self.ensure_vedit_dir()
+            src = self._resolve_local_input(video_ref, out_dir)
+            if not src:
+                self._json(400, {'ok': False, 'error': '找不到视频: %s' % video_ref})
+                return
+
+            # ---- 放进 ComfyUI/input/（LoadVideo 只能从这里选） ----
+            up_name = 'interp_src_%s.mp4' % uuid.uuid4().hex[:10]
+            dst = os.path.join(input_dir, up_name)
+            try:
+                import shutil
+                shutil.copyfile(src, dst)
+            except Exception as e:
+                self._json(500, {'ok': False, 'error': '复制到 ComfyUI/input 失败: %s' % e})
+                return
+
+            # ---- 按 class_type 定位节点并改写参数 ----
+            # 不写死节点 ID：JSON 里的编号用户可能改过
+            wf[ids['LoadVideo'][0]]['inputs']['file'] = up_name
+            wf[ids['PrimitiveInt'][0]]['inputs']['value'] = multiplier
+            if model_name:
+                wf[ids['FrameInterpolationModelLoader'][0]]['inputs']['model_name'] = model_name
+
+            # SaveVideo 前缀唯一化，便于精确定位产物且不互相覆盖
+            prefix = 'video/interp_' + uuid.uuid4().hex[:8]
+            wf[ids['SaveVideo'][0]]['inputs']['filename_prefix'] = prefix
+
+            result = self._run_comfy_prompt(wf, prefix, timeout=1800)
+            if not result.get('ok'):
+                self._json(500, {'ok': False, 'error': result.get('error')})
+                return
+
+            # ★ 把 ComfyUI 的产物转存到代理自己的输出目录
+            # ------------------------------------------------------------
+            # ComfyUI 的 /view 地址是 8188 端口，前端页面在 8080，
+            # 直接给前端会造成跨端口取文件（且无法用于后续 vedit 处理）。
+            # 转存到 ensure_vedit_dir() 后，就能用统一的 /video-file/ 地址访问，
+            # 前端也能像普通素材一样把它加进素材区。
+            stored = self._store_comfy_output(result['url'], out_dir)
+            if not stored:
+                self._json(500, {'ok': False, 'error': '取回 ComfyUI 产物失败'})
+                return
+
+            # 下载一帧元数据，回传 fps/时长，前端可直接用于素材卡片
+            meta = {}
+            try:
+                if video_edit is not None:
+                    meta = video_edit.probe(stored)
+            except Exception:
+                pass
+
+            self._json(200, {
+                'ok': True,
+                'url': '/video-file/' + os.path.basename(stored),
+                'multiplier': multiplier,
+                'duration': meta.get('duration'),
+                'fps': meta.get('fps'),
+                'width': meta.get('width'),
+                'height': meta.get('height'),
+                'elapsed': round(time.time() - t0, 1),
+            })
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            self._json(500, {'ok': False, 'error': str(e)})
+
+    def _resolve_local_input(self, inp, out_dir):
+        """把前端传来的引用解析成本地文件路径。"""
+        if not inp:
+            return None
+        if inp.startswith('up_'):
+            for e2 in ('.mp4', '.webm', '.mkv', '.mov', '.m4v', '.avi'):
+                cand = os.path.join(out_dir, inp + e2)
+                if os.path.isfile(cand):
+                    return cand
+            return None
+        if inp.startswith('/video-file/'):
+            from urllib.parse import unquote as _uq
+            name = _uq(inp[len('/video-file/'):])
+            if not name or '/' in name or '\\' in name or '..' in name:
+                return None
+            cand = os.path.join(out_dir, name)
+            return cand if os.path.isfile(cand) else None
+        try:
+            target = inp if not inp.startswith('/') else 'http://127.0.0.1:8188' + inp
+            return self._download_to_temp(target, out_dir)
+        except Exception:
+            return None
+
+    # ---- ComfyUI 执行辅助 ----
+
+    def _comfy_req(self, method, path, body=None, timeout=30):
+        """向本地 ComfyUI 发一个请求，返回解析后的 JSON。"""
+        conn = http.client.HTTPConnection('127.0.0.1', globals().get('COMFY_PORT', 8188), timeout=timeout)
+        try:
+            payload = json.dumps(body).encode('utf-8') if body is not None else None
+            headers = {'Content-Type': 'application/json'} if payload else {}
+            conn.request(method, path, body=payload, headers=headers)
+            resp = conn.getresponse()
+            data = resp.read()
+            code = resp.status
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
+        try:
+            return code, json.loads(data.decode('utf-8'))
+        except Exception:
+            return code, {'raw': data[:400].decode('utf-8', 'replace')}
+
+    def _run_comfy_prompt(self, wf, prefix, timeout=1800):
+        """提交工作流并等待完成，返回产物 URL。"""
+        import random
+        client_id = uuid.uuid4().hex
+
+        code, resp = self._comfy_req('POST', '/prompt', {
+            'prompt': wf,
+            'client_id': client_id,
+        })
+        if code != 200:
+            err = resp.get('error') if isinstance(resp, dict) else resp
+            # ComfyUI 校验失败时把 details 也带出来，便于定位是哪个参数不对
+            detail = ''
+            if isinstance(resp, dict) and resp.get('node_errors'):
+                try:
+                    detail = '；' + json.dumps(resp['node_errors'], ensure_ascii=False)[:300]
+                except Exception:
+                    pass
+            return {'ok': False, 'error': 'ComfyUI 拒绝了工作流: %s%s' % (err, detail)}
+
+        pid = resp.get('prompt_id')
+        if not pid:
+            return {'ok': False, 'error': '没有拿到 prompt_id'}
+
+        deadline = time.time() + timeout
+        delay = 1.0
+        while time.time() < deadline:
+            code, hist = self._comfy_req('GET', '/history/' + pid)
+            item = None
+            if code == 200 and isinstance(hist, dict):
+                item = hist.get(pid)
+            if item:
+                status = item.get('status') or {}
+                if status.get('status_str') == 'error':
+                    msgs = status.get('messages') or []
+                    return {'ok': False, 'error': 'ComfyUI 执行出错: %s' %
+                            json.dumps(msgs[-2:], ensure_ascii=False)[:300]}
+                if status.get('completed') or item.get('outputs'):
+                    url = self._pick_output_url(item.get('outputs') or {})
+                    if url:
+                        return {'ok': True, 'url': url}
+                    return {'ok': False, 'error': '工作流没有产出视频'}
+            time.sleep(delay)
+            delay = min(3.0, delay * 1.2)
+        return {'ok': False, 'error': '等待 ComfyUI 超时'}
+
+    def _store_comfy_output(self, view_url, out_dir):
+        """把 ComfyUI 的 /view?filename=… 产物下载到本地输出目录。
+
+        返回本地文件路径；失败返回 None。
+        """
+        try:
+            target = view_url
+            if target.startswith('/'):
+                target = 'http://127.0.0.1:%d%s' % (globals().get('COMFY_PORT', 8188), target)
+            data = _fetch_remote(target)
+            if not data:
+                return None
+            # 保留原扩展名，代理的 /video-file/ 会按扩展名给 MIME
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(view_url).query)
+            fn = (qs.get('filename') or ['interp.mp4'])[0]
+            ext = os.path.splitext(fn)[1].lower() or '.mp4'
+            if ext not in ('.mp4', '.webm', '.mkv', '.mov', '.m4v'):
+                ext = '.mp4'
+            name = 'interp_%s%s' % (uuid.uuid4().hex[:10], ext)
+            path = os.path.join(out_dir, name)
+            with open(path, 'wb') as f:
+                f.write(data)
+            return path
+        except Exception:
+            import traceback
+            traceback.print_exc()
+            return None
+
+    def _pick_output_url(self, outputs):
+        """从工作流 outputs 里挑出真正的产物（SaveVideo 的结果）。
+
+        ★ 这里有个容易踩的坑：
+          实测 outputs 里除了 SaveVideo 的产物，还会有 LoadVideo 的
+          「预览回显」，形如 {type: "input", filename: ...}。
+          如果按节点顺序取第一个，会拿到输入视频本身 ——
+          插帧看起来「成功」了，实际拿回的是原片。
+          所以只认 type == 'output'。
+        """
+        candidates = []
+        for nid, node_out in (outputs or {}).items():
+            if not isinstance(node_out, dict):
+                continue
+            for key in ('videos', 'images', 'gifs', 'video'):
+                arr = node_out.get(key)
+                if not isinstance(arr, list):
+                    continue
+                for f in arr:
+                    if not isinstance(f, dict):
+                        continue
+                    if not f.get('filename'):
+                        continue
+                    if (f.get('type') or '') != 'output':
+                        continue      # 跳过 input 回显
+                    candidates.append(f)
+
+        if not candidates:
+            return None
+
+        # 多个产物时优先视频扩展名
+        def _score(f):
+            fn = (f.get('filename') or '').lower()
+            return 0 if fn.endswith(('.mp4', '.webm', '.mkv', '.mov', '.m4v')) else 1
+
+        candidates.sort(key=_score)
+        f = candidates[0]
+        q = urllib.parse.urlencode({
+            'filename': f.get('filename'),
+            'subfolder': f.get('subfolder') or '',
+            'type': 'output',
+        })
+        return '/view?' + q
 
         """POST /video-edit
         请求体 JSON：
@@ -870,7 +1360,20 @@ class ThumbHandler(BaseHTTPRequestHandler):
         return path
 
     def _serve_video_file(self, name):
-        """提供视频编辑产物下载。限制在输出目录内，防路径穿越。"""
+        """提供视频编辑产物下载。限制在输出目录内，防路径穿越。
+
+        ★ 必须支持 Range 请求
+          ------------------------------------------------------------
+          视频 <video> 元素的 seek 依赖 HTTP Range：
+          浏览器会请求指定字节区间来定位到对应时间点。
+          如果服务端忽略 Range、一律返回 200 + 整个文件，
+          浏览器的媒体栈就无法做区间定位 ——
+          currentTime 写得进去，但画面永远停在第一帧。
+
+          这正是「插帧/应用后拖动播放头，画面卡住不动」的原因：
+          源片走的是 blob: 地址（本地对象 URL，天然可 seek），
+          而插帧结果是 /video-file/ 提供的，之前不支持 Range。
+        """
         from urllib.parse import unquote
         name = unquote(name or '')
         if not name or '/' in name or '\\' in name or '..' in name:
@@ -886,6 +1389,8 @@ class ThumbHandler(BaseHTTPRequestHandler):
             '.mp4': 'video/mp4',
             '.webm': 'video/webm',
             '.mkv': 'video/x-matroska',
+            '.mov': 'video/quicktime',
+            '.m4v': 'video/mp4',
             '.png': 'image/png',
             '.jpg': 'image/jpeg',
             '.jpeg': 'image/jpeg',
@@ -893,20 +1398,82 @@ class ThumbHandler(BaseHTTPRequestHandler):
         }.get(ext, 'application/octet-stream')
 
         try:
-            with open(path, 'rb') as f:
-                data = f.read()
+            total = os.path.getsize(path)
         except Exception as e:
-            self._fail(500, 'read failed: %s' % e)
+            self._fail(500, 'stat failed: %s' % e)
             return
 
-        self.send_response(200)
-        self._cors()
-        self.send_header('Content-Type', mime)
-        self.send_header('Content-Length', str(len(data)))
-        self.send_header('Cache-Control', 'no-store')
-        self.end_headers()
+        # ---- 解析 Range: bytes=start-end ----
+        range_header = self.headers.get('Range')
+        start, end = 0, total - 1
+        partial = False
+        if range_header and range_header.startswith('bytes='):
+            spec = range_header[len('bytes='):].split(',')[0].strip()
+            try:
+                if spec.startswith('-'):
+                    # bytes=-N 表示最后 N 字节
+                    n = int(spec[1:])
+                    if n > 0:
+                        start = max(0, total - n)
+                        partial = True
+                else:
+                    a, _, b = spec.partition('-')
+                    start = int(a) if a else 0
+                    end = int(b) if b else total - 1
+                    partial = True
+            except Exception:
+                partial = False
+
+        if not partial:
+            start, end = 0, total - 1
+        # 夹紧到合法区间
+        if start < 0:
+            start = 0
+        if end >= total:
+            end = total - 1
+        if start > end or total == 0:
+            self.send_response(416)
+            self._cors()
+            self.send_header('Content-Range', 'bytes */%d' % total)
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+            return
+
+        length = end - start + 1
+
         try:
-            self.wfile.write(data)
+            if partial:
+                self.send_response(206)          # Partial Content
+                self._cors()
+                self.send_header('Content-Type', mime)
+                self.send_header('Content-Range', 'bytes %d-%d/%d' % (start, end, total))
+                self.send_header('Accept-Ranges', 'bytes')
+                self.send_header('Content-Length', str(length))
+                self.send_header('Cache-Control', 'no-store')
+                self.end_headers()
+                with open(path, 'rb') as f:
+                    f.seek(start)
+                    remaining = length
+                    while remaining > 0:
+                        chunk = f.read(min(256 * 1024, remaining))
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+                        remaining -= len(chunk)
+            else:
+                self.send_response(200)
+                self._cors()
+                self.send_header('Content-Type', mime)
+                self.send_header('Accept-Ranges', 'bytes')
+                self.send_header('Content-Length', str(length))
+                self.send_header('Cache-Control', 'no-store')
+                self.end_headers()
+                with open(path, 'rb') as f:
+                    while True:
+                        chunk = f.read(256 * 1024)
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
         except (BrokenPipeError, ConnectionResetError):
             pass
 
@@ -923,6 +1490,15 @@ class ThumbHandler(BaseHTTPRequestHandler):
         if parsed.path == '/video-frame':
             self._handle_video_frame()
             return
+        if parsed.path == '/video-proxy':
+            self._handle_video_proxy()
+            return
+
+        # ★ ComfyUI 官方插帧工作流（数据连通，不含算法）
+        if parsed.path == '/video-interp':
+            self._handle_video_interp()
+            return
+        
         
 
         if parsed.path == '/video-edit':
@@ -942,6 +1518,11 @@ class ThumbHandler(BaseHTTPRequestHandler):
 
         if parsed.path == '/launch-comfyui':
             self._handle_launch()
+            return
+
+        # ★ 插帧模型列表（扫 ComfyUI/models/frame_interpolation）
+        if parsed.path == '/interp-models':
+            self._handle_interp_models()
             return
 
         if parsed.path == '/health':

@@ -398,6 +398,9 @@ def process_video(src_path, ops, out_dir, progress_cb=None):
     out_fps = float(ops.get('fps') or src_fps)
     out_fps = max(1.0, min(120.0, out_fps))
 
+    # 插帧已改为走 ComfyUI 官方工作流（见 workflows/frame-interpolation.json），
+    # 这里不再内置任何插帧逻辑。
+
     # 变速后目标帧数
     out_dur = seg_dur / speed
     target_frames = max(1, int(round(out_dur * out_fps)))
@@ -431,7 +434,12 @@ def process_video(src_path, ops, out_dir, progress_cb=None):
         crf = int(20 if crf is None else max(0, min(51, int(crf))))
         opts['crf'] = str(crf)
         # 关键帧间隔 2 秒，保证 seek 响应（同 process_sequence）
-        _gop = max(1, int(round(float(ops.get('fps') or 24) * 2)))
+        # 关键帧间隔。默认 2 秒；生成「预览友好版」时外面会传 gop_override
+        _gop_ov = ops.get('gop_override')
+        if _gop_ov:
+            _gop = max(1, int(_gop_ov))
+        else:
+            _gop = max(1, int(round(float(ops.get('fps') or 24) * 2)))
         opts['g'] = str(_gop)
         opts['keyint_min'] = str(_gop)
         opts['sc_threshold'] = '0'
@@ -647,6 +655,7 @@ def _frame_to_rgb_array(frame, out_w, out_h):
     rgb = frame.reformat(width=out_w, height=out_h, format='rgb24')
     arr = rgb.to_ndarray().astype(np.float32) / 255.0
     return arr
+
 
 
 def _frame_to_rgb_fit(frame, out_w, out_h):
