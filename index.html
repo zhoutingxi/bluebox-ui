@@ -752,30 +752,47 @@ select#modelSelect:focus{
   font-size: 20px;
 }
 
-/* 视频条目标记：缩略图正中的大号播放符
+/* 视频条目标记：胶片齿带
    ------------------------------------------------------------
-   原来是左上角 16px 小图标，会和左上角的「生成 / 快照」
-   来源徽标叠在一起看不清。改成居中 + 放大，
-   既避开左上角，也更容易一眼分辨视频和图片。 */
+   演进：
+     1) 最早是左上角 16px 小图标，和来源徽标叠在一起看不清；
+     2) 改成居中的圆形播放三角 —— 和图片的区分度仍靠猜；
+     3) 改成胶片齿带 + 中央播放框；
+     4) 现在按需求再去掉中央的框和三角，【只留上下两条齿带】。
+        齿带本身已经足够表明「这是视频」，
+        而缩略图中央留空，画面内容不被遮挡，看视频更舒服。
+
+   实现：
+     · 上下齿带用 repeating-linear-gradient 画，纯 CSS，无图片；
+     · 深色底衬保证白齿孔在浅色缩略图上也能看清；
+     · 整层 pointer-events:none，不影响点击选图。 */
 .gallery-video-badge {
   position: absolute;
-  left: 50%;
-  top: 50%;
-  transform: translate(-50%, -50%);
-  width: 30px;
-  height: 30px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 50%;
-  background: rgba(0, 0, 0, 0.55);
-  color: #fff;
-  font-size: 14px;
-  line-height: 1;
-  padding-left: 2px;   /* 三角形视觉重心偏左，右移 2px 更居中 */
+  inset: 0;
   pointer-events: none;
   z-index: 3;
+  background:
+    /* 上齿带：白 7px + 透明 7px（原来各 5/6px，现在各加宽 2px） */
+    repeating-linear-gradient(
+      to right,
+      rgba(224, 224, 224, 0.86) 0 7px,
+      transparent 7px 14px
+    ) top left / 100% 8px no-repeat,
+    /* 下齿带 */
+    repeating-linear-gradient(
+      to right,
+      rgba(224, 224, 224, 0.86) 0 7px,
+      transparent 7px 14px
+    ) bottom left / 100% 8px no-repeat,
+    /* 顶部与底部的深色底衬，让齿孔更清楚。
+       底衬高度跟着齿带一起加到 12px，避免齿孔下半截压在透明区上、
+       边缘出现一条硬线。 */
+    linear-gradient(to bottom,
+      rgba(0, 0, 0, 0.72) 0 12px,
+      transparent 12px calc(100% - 12px),
+      rgba(0, 0, 0, 0.72) calc(100% - 12px) 100%);
 }
+
 .gallery-item:hover{
   /* 悬停只做轻微放大，不画任何框
      ------------------------------------------------------------
@@ -999,6 +1016,267 @@ body.pro-mode .gallery-item.active.multi-selected {
   position: relative;
 }
 
+/* ★ 空白态：整个预览区都可点击导入
+   ------------------------------------------------------------
+   只把占位文字设为可点击是不够的 —— 文字之外的空白区域
+   同样属于「预览窗」，用户会自然地在那里点。
+   这里给整个容器加手型和悬停反馈。 */
+.gallery-preview-area.is-empty-state {
+  cursor: pointer;
+}
+.gallery-preview-area.is-empty-state:hover {
+  background: rgba(var(--accent-rgb, 78, 155, 239), 0.06);
+}
+
+/* ============================================================
+   多参考图网格（工作流有 ≥2 个图像输入时启用）
+   ------------------------------------------------------------
+   把「参考图 → 槽位」的映射从图库的视觉标记里独立出来，
+   避免图多时找不到目标。
+
+   布局：
+     · auto-fill + minmax(88px, 1fr)：自适应列数，
+       下限 88px 与图库缩略图（108px）接近，不会小到看不清；
+     · 纵向可滚动，槽位多时不会撑破预览区。
+   ============================================================ */
+.gallery-preview-area.multi-ref {
+  /* 用 flow-root 覆盖原来的居中 flex；内部网格的百分比宽度以本容器
+     的内容宽度为准 */
+  display: flow-root;
+  overflow-y: auto;
+  overflow-x: hidden;
+  /* padding 收到 4px：格子尽量贴近预览窗边缘。
+     原来 8px 加上滚动条槽位，视觉上右侧会显得空一块。 */
+  padding: 4px;
+  box-sizing: border-box;
+
+  /* ★ 关键：给滚动条永久预留空间
+     ------------------------------------------------------------
+     之前出现「格子忽大忽小闪动」的根因是列数与滚动条互相影响：
+       列数由宽度决定 → 行数变化 → 内容高度变化 → 有没有滚动条
+       → 有无滚动条又改变可用宽度 → 列数再变 …
+     在某个临界宽度下（实测约 300px），
+       3 列 → 内容超高 → 出现滚动条 → 宽度少 8px → 掉到 2 列
+       → 内容变矮 → 滚动条消失 → 宽度恢复 → 又变 3 列
+     如此无限往返，表现为格子一直闪。
+
+     scrollbar-gutter: stable 让滚动条槽位【永远占着】，
+     可用宽度恒定，列数就不会再被滚动条的有无来回拉扯。
+     不支持该属性的旧浏览器会退化为原来的行为（仍能用）。 */
+  scrollbar-gutter: stable;
+}
+
+.gallery-ref-grid {
+  display: grid;
+  gap: 8px;
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
+  /* 列数与格子尺寸由 JS 按容器实际大小计算后内联写入，
+     这里只负责「网格化 + 间距」。
+     为什么要 JS 算：auto-fill/minmax 只能按最小宽排布，
+     格子数量少时会缩在左上角、下方大片留白；
+     而用 JS 按可用宽高反推格子边长，才能像照片墙一样铺满。 */
+  align-content: start;
+  justify-content: start;
+}
+
+/* 拖拽中的图库缩略图：半透明，表明它正被移动 */
+.gallery-item.dragging {
+  opacity: 0.45;
+}
+
+/* 参考图格子作为放置目标时的高亮 */
+.gallery-ref-cell.drop-target {
+  border-color: var(--accent-color) !important;
+  border-style: solid !important;
+  border-width: 1px !important;
+  box-shadow: 0 0 0 3px rgba(var(--accent-rgb, 78, 155, 239), 0.45) !important;
+  background: rgba(var(--accent-rgb, 78, 155, 239), 0.12) !important;
+}
+
+.gallery-ref-cell {
+  position: relative;
+  /* ★ 正方形：用 aspect-ratio，并保证宽度是【确定的】
+     ------------------------------------------------------------
+     实测曾出现「宽 94.83 / 高 100.17」，高度比宽度多 5.3px，
+     原因是 width:100% + height:0 + padding-bottom:100% 的组合在
+     border-box 下 padding 会叠加 border，把高度撑偏。
+     现在回到 aspect-ratio，关键有两点：
+       1) 宽度必须确定：由网格列宽给出（width:100% 在 grid item 上
+          会取到列宽，是确定值）；
+       2) 不写任何 height / min-height，避免覆盖 aspect-ratio。
+     这样高度恒等于宽度，拖拽改宽度时同步缩放。 */
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  min-width: 0;
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--bg-card);
+  border: 2px solid var(--border-soft);
+  box-sizing: border-box;
+  cursor: pointer;
+  transition: border-color .12s, box-shadow .12s;
+}
+.gallery-ref-cell:hover {
+  border-color: var(--accent-color);
+  box-shadow: 0 0 0 3px rgba(var(--accent-rgb, 78, 155, 239), 0.25);
+}
+
+/* 媒体铺满格子：绝对定位避免参与尺寸计算，防止反向影响格子宽高 */
+/* ★ 参考图槽位里的视频：叠加胶片齿带
+   ------------------------------------------------------------
+   之前视频槽位靠「自动循环播放」来表明身份，而循环播放会和主预览窗
+   抢解码器（正是那个「主视频随机卡死」的根因）。
+   现在视频只显示静态首帧，必须靠这个标记和图库缩略图保持辨识度。
+
+   ★ 尺寸必须跟随格子缩放
+   ------------------------------------------------------------
+   格子会随左侧栏宽度 / 分栏拖拽而变大变小（由 layoutRefGrid 写入
+   --ref-num-size 等变量）。如果齿带用固定 px，
+   格子放大后齿带就显得又细又碎，比例完全不对。
+   这里全部改为按格子边长换算：
+     · 编号方块 = 格子边长/10（最小 20px），CSS 里已有 --ref-num-size
+     · 齿带高度   = 编号方块 × 0.4
+     · 齿孔周期   = 编号方块 × 0.36 / × 0.72（白 / 周期）
+     · 底衬高度   = 编号方块 × 0.55
+   这样不同尺寸下齿带的「视觉密度」保持一致。 */
+.gallery-ref-cell .gallery-video-badge {
+  z-index: 2;              /* 位于媒体之上、编号方块之下 */
+  /* 用变量派生尺寸，避免每格写内联样式 */
+  --band-h: calc(var(--ref-num-size, 20px) * 0.4);
+  --tooth-w: calc(var(--ref-num-size, 20px) * 0.36);
+  --tooth-step: calc(var(--ref-num-size, 20px) * 0.72);
+  --backing-h: calc(var(--ref-num-size, 20px) * 0.55);
+}
+.gallery-ref-cell .gallery-video-badge::before,
+.gallery-ref-cell .gallery-video-badge::after {
+  content: none;           /* 格子小，不画中央播放框，只保留齿带 */
+}
+/* 格子里的齿带：宽度随格子缩放 */
+.gallery-ref-cell .gallery-video-badge {
+  background:
+    repeating-linear-gradient(
+      to right,
+      rgba(224, 224, 224, 0.9) 0 var(--tooth-w),
+      transparent var(--tooth-w) var(--tooth-step)
+    ) top left / 100% var(--band-h) no-repeat,
+    repeating-linear-gradient(
+      to right,
+      rgba(224, 224, 224, 0.9) 0 var(--tooth-w),
+      transparent var(--tooth-w) var(--tooth-step)
+    ) bottom left / 100% var(--band-h) no-repeat,
+    linear-gradient(to bottom,
+      rgba(0, 0, 0, 0.72) 0 var(--backing-h),
+      transparent var(--backing-h) calc(100% - var(--backing-h)),
+      rgba(0, 0, 0, 0.72) calc(100% - var(--backing-h)) 100%);
+}
+
+.gallery-ref-cell .gallery-ref-media {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+  background: #000;
+}
+
+/* 空槽位：虚线框 + 淡底，一眼看出「这里还没设」
+   并且整格可点击（点一下就能选图），所以用 pointer 光标 + 悬停高亮。 */
+.gallery-ref-cell.is-empty {
+  /* 空槽位的虚线框比已设置项的实线框细一半：
+     虚线本身视觉上就更「重」，2px 会显得比实线框还抢眼，
+     1px 才能保持「未设置 = 更轻」的层次感。 */
+  border-style: dashed;
+  border-width: 1px;
+  background: rgba(128, 128, 128, 0.08);
+  cursor: pointer;
+}
+.gallery-ref-cell.is-empty:hover {
+  border-color: var(--accent-color);
+  border-style: dashed;
+  background: rgba(var(--accent-rgb, 78, 155, 239), 0.10);
+}
+
+/* 中央数字标记：与图库红色徽标同色系，形成视觉对应 */
+/* 参考图编号：右下角红色方块
+   ------------------------------------------------------------
+   原来是居中圆形徽标，会挡住缩略图正中最重要的内容。
+   现在改为右下角方块：不遮挡主体，位置也符合「角标」的直觉。
+
+   尺寸随格子缩放：宽高 = 格子边长 / 10，最小 15px
+   （由 layoutRefGrid 计算后写入 --ref-num-size 变量）。
+   字号跟随方块大小，保证小格子里也放得下、大格子里不显得空。 */
+.gallery-ref-num {
+  position: absolute;
+  right: var(--ref-num-inset, 4px);
+  bottom: var(--ref-num-inset, 4px);
+  width: var(--ref-num-size, 20px);
+  height: var(--ref-num-size, 20px);
+  border-radius: 2px;
+  background: rgba(239, 68, 68, 0.92);
+  color: #fff;
+  /* 字号取方块高度的 55%，上下限保证可读：最小 9px，最大 20px */
+  font-size: clamp(9px, calc(var(--ref-num-size, 20px) * 0.55), 20px);
+  font-weight: 700;
+  line-height: var(--ref-num-size, 20px);
+  text-align: center;
+  pointer-events: none;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+  z-index: 2;
+  overflow: hidden;
+}
+/* 空槽位的数字淡一点，避免和已设置项抢注意力 */
+.gallery-ref-cell.is-empty .gallery-ref-num {
+  background: rgba(150, 150, 150, 0.55);
+}
+
+/* ============================================================
+   框 1（主参考图）的编号：比其它框更大、带描边
+   ------------------------------------------------------------
+   主参考图和普通参考图在语义上完全不同（它是「当前选中的图」），
+   编号做得一样大用户根本分不清哪个是主图。
+   这里把它放大到 1.5 倍、加白色描边，
+   无论该框是「已设置」还是「空槽（灰色）」都生效 ——
+   空槽时也要能一眼看出这个位置是主参考图位。
+   ============================================================ */
+.gallery-ref-num.is-main-num {
+  /* 尺寸在 layoutRefGrid 里按格子算好后写在变量上，
+     这里用 calc 放大 1.5 倍，并保证最小 24px */
+  width: max(24px, calc(var(--ref-num-size, 20px) * 1.5));
+  height: max(24px, calc(var(--ref-num-size, 20px) * 1.5));
+  line-height: max(24px, calc(var(--ref-num-size, 20px) * 1.5));
+  font-size: clamp(12px, calc(var(--ref-num-size, 20px) * 0.8), 28px);
+  font-weight: 800;
+  border-radius: 4px;
+  /* 白色描边：不论红底还是灰底都能和背景分开 */
+  box-shadow:
+    0 0 0 2px rgba(255, 255, 255, 0.95),
+    0 2px 8px rgba(0, 0, 0, 0.55);
+  z-index: 3;
+  /* 描边会让位置视觉上偏移，微调回来 */
+  right: max(3px, calc(var(--ref-num-inset, 4px) - 1px));
+  bottom: max(3px, calc(var(--ref-num-inset, 4px) - 1px));
+}
+/* 空槽时的灰色版也带同样的白色描边 */
+.gallery-ref-cell.is-empty .gallery-ref-num.is-main-num {
+  background: rgba(160, 160, 160, 0.85);
+  color: #fff;
+}
+
+/* 超出工作流所需的参考图提示 */
+.gallery-ref-extra-hint {
+  margin-top: 8px;
+  padding: 6px 10px;
+  border-radius: 5px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #ffc069;
+  background: rgba(255, 165, 0, 0.10);
+  border-left: 3px solid rgba(255, 165, 0, 0.75);
+}
+
 .gallery-preview-area img {
   width: 100%;
   height: 100%;
@@ -1031,6 +1309,20 @@ body.pro-mode .gallery-item.active.multi-selected {
   z-index: 1;
   max-width: 100%;
   box-sizing: border-box;
+  /* ★ 空白区可点击导入：给手型光标 + 悬停反馈 */
+  cursor: pointer;
+  border-radius: 8px;
+  transition: opacity .15s, background .15s;
+  line-height: 1.7;
+}
+.gallery-preview-placeholder:hover {
+  opacity: 1;
+  background: rgba(var(--accent-rgb, 78, 155, 239), 0.08);
+}
+/* 副标题：说明可以点这里导入，字号更小、更淡 */
+.gallery-preview-placeholder .placeholder-sub {
+  font-size: 11px;
+  opacity: 0.75;
 }
 
 .gallery-preview-actions {
@@ -2703,6 +2995,71 @@ body.pro-mode .workflow-list-container .workflow-item.active .wf-del {
   background: rgba(239, 68, 68, 0.42);
 }
 
+/* ★ 多参考图编号容器：左上角并排显示
+   ------------------------------------------------------------
+   同一张图可以同时占多个参考位（如既是第2又是第5参考图），
+   这时要把编号并排画出来，而不是只显示一个。
+   flex 横向排列 + gap，缩略图宽度不够时自动换行。 */
+.gallery-item .source-badge.slot-badge-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  /* 间距 5px：主参考图块比其它大一圈，3px 会让它们显得黏在一起 */
+  gap: 5px;
+  padding: 0;
+  background: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  /* 继承原徽标的定位 */
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  z-index: 6;
+  pointer-events: none;
+  max-width: calc(100% - 8px);
+  /* 内容整体下移一点，给放大后的 1 号块留出上沿空间 */
+  align-items: center;
+}
+/* 组内每个数字：普通参考图 */
+.gallery-item .source-badge.slot-badge-group .slot-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: rgba(239, 68, 68, 0.95);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.4);
+  flex-shrink: 0;
+}
+
+/* ★ 主参考图（槽位 1）：明显更大，让用户一眼知道它不同
+   ------------------------------------------------------------
+   尺寸从 20px 提到 26px、字号从 13px 提到 17px，
+   并加一圈白色描边 + 更深阴影，和普通编号形成清晰的层级差。
+   用 flex-shrink:0 保证在小缩略图里也不会被挤压变形。 */
+.gallery-item .source-badge.slot-badge-group .slot-chip.is-main {
+  min-width: 26px;
+  height: 26px;
+  padding: 0 7px;
+  border-radius: 5px;
+  font-size: 17px;
+  font-weight: 800;
+  background: rgba(239, 68, 68, 1);
+  box-shadow:
+    0 0 0 2px rgba(255, 255, 255, 0.92),
+    0 2px 8px rgba(0, 0, 0, 0.55);
+  /* 摆正垂直基线：白描边会让它视觉上偏高，微调 1px */
+  margin-top: -1px;
+  margin-bottom: -1px;
+  z-index: 1;
+}
+
 .gallery-item .source-badge {
   position: absolute;
   top: 4px;
@@ -2783,6 +3140,32 @@ body.pro-mode .workflow-list-container .workflow-item.active .wf-del {
 }
 #contextMenu .menu-item .color-dot.red { background: #ff3333; }
 #contextMenu .menu-item .color-dot.purple { background: #9b59b6; }
+
+/* ★ 取消类菜单项的图标：红叉
+   ------------------------------------------------------------
+   「设为第 N 参考图」用实心红点（表示添加一个标记），
+   「取消第 N 参考图」用红叉（表示移除）。
+   只靠左边一个红点区分不了两种操作 —— 都是红圈，
+   扫一眼菜单时容易点错，加个叉号形态上就能立刻分开。 */
+#contextMenu .menu-item .color-dot.cross {
+  background: transparent;
+  border: none;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+#contextMenu .menu-item .color-dot.cross svg {
+  width: 14px;
+  height: 14px;
+  stroke: #ff4d4d;
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  fill: none;
+}
+#contextMenu .menu-item.danger .color-dot.cross svg {
+  stroke: #ff6b6b;
+}
 #contextMenu .menu-divider {
   height: 1px;
   background: rgba(255,255,255,0.06);
@@ -3929,6 +4312,81 @@ body.pro-mode .comfyui-params-btn#stopExecutionBtn {
   animation: spin 0.8s linear infinite;
 }
 
+/* ============================================================
+   预览视频：强制独立 GPU 合成层
+   ------------------------------------------------------------
+   症状：视频播一会儿画面冻住，但 currentTime 继续走、
+         readyState=4、buffered 完整、error=null、无丢帧。
+         即「解码正常、渲染层卡住」。
+
+   原因：预览窗的祖先链上有 backdrop-filter（毛玻璃卡片）、
+         overflow:hidden + border-radius（圆角裁剪）等属性，
+         它们会让视频与这些效果合并在同一个合成层里。
+         视频尺寸较大时，Chromium 在该路径上可能出现合成更新停滞。
+
+   解决：给视频自身强制独立合成层（translateZ(0) + will-change），
+         让它脱离祖先的合成上下文，由 GPU 直接合成。
+         这是视频「能解码但画面不动」类问题的标准解法。
+
+   范围：只作用于预览窗和弹窗里的视频，不影响图片与其他元素。
+   ============================================================ */
+#galleryPreviewVideo,
+#mainPreviewVideo,
+#zoomOverlay video,
+.gallery-preview-area video,
+.image-preview-stage video {
+  transform: translateZ(0);
+  will-change: transform;
+  /* 向后兼容：不用 backface-visibility 也能避免部分层撕裂 */
+  -webkit-backface-visibility: hidden;
+  backface-visibility: hidden;
+}
+
+/* ============================================================
+   视频播放按钮（覆盖在视频中央）
+   ------------------------------------------------------------
+   预览窗里的视频默认停在首帧，用户点这个按钮才开始播放，
+   同一时刻只允许一路播放（见 playVideoExclusive）。
+   ============================================================ */
+.video-play-overlay-btn {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: 52px;
+  height: 52px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.58);
+  color: #fff;
+  cursor: pointer;
+  z-index: 5;
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+  transition: background .15s, transform .15s, opacity .15s;
+}
+.video-play-overlay-btn:hover {
+  background: rgba(0, 0, 0, 0.75);
+  transform: translate(-50%, -50%) scale(1.06);
+}
+/* 播放中：按钮淡出，鼠标移到视频上再显现，避免挡住画面 */
+.video-play-overlay-btn.is-playing {
+  opacity: 0;
+}
+.video-play-overlay-btn.is-playing:hover,
+*:hover > .video-play-overlay-btn.is-playing {
+  opacity: 1;
+}
+
+/* 大图弹窗里有原生控制条，不覆盖中央播放按钮（用系统自带控件即可） */
+#zoomOverlay .video-play-overlay-btn {
+  display: none;
+}
 </style>
 </head>
 <body>
@@ -3953,7 +4411,7 @@ body.pro-mode .comfyui-params-btn#stopExecutionBtn {
         <div class="gallery-preview-title"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-square-pen preview-icon"><path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z"/></svg>Load / Edit image<span class="gallery-preview-size" id="galleryPreviewSize"></span>
         </div>
         <div class="gallery-preview-placeholder" id="galleryPreviewPlaceholder">
-          🖼️ 点击下方图库中的图片
+          🖼️ 点击下方图库选择图片<br><span class="placeholder-sub">或点击此处从电脑导入</span>
         </div>
         <img id="galleryPreviewImg" style="display:none;" alt="图库预览">
       </div>
@@ -4272,8 +4730,6 @@ body.pro-mode .comfyui-params-btn#stopExecutionBtn {
   <!-- ★ 参考图菜单项由脚本动态生成（slot2 ~ slot10），
        避免手写 9 条容易漏改；颜色统一红色，靠编号区分 -->
   <div id="contextSlotItems"></div>
-  <div class="menu-divider"></div>
-  <div class="menu-item danger" data-action="clear-slot">✕ 取消参考标记</div>
 </div>
 <div id="nodeContextMenu">
   <div class="menu-item" data-action="hide" title="隐藏该节点"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-eye-dashed preview-icon"><path d="M13.054 18.946a11 11 0 0 1-2.11 0"/><path d="M13.054 5.054a11 11 0 0 0-2.11-.001"/><path d="M17.072 6.274a11 11 0 0 1 1.753 1.173"/><path d="M18.825 16.552a11 11 0 0 1-1.753 1.174"/><path d="M2.514 13.303a11 11 0 0 1-.452-.954 1 1 0 0 1 0-.697 11 11 0 0 1 .45-.955"/><path d="M21.485 10.697a11 11 0 0 1 .453.955 1 1 0 0 1 0 .697 11 11 0 0 1-.453.954"/><path d="M5.173 7.448a11 11 0 0 1 1.753-1.174"/><path d="M6.926 17.726a11 11 0 0 1-1.753-1.174"/><circle cx="12" cy="12" r="3"/></svg>隐藏</div>
@@ -4328,6 +4784,143 @@ const DATA_URL_TTL = 60 * 1000;
    主参考图（slot1）来自左上预览窗的当前选中图，
    slot2 ~ slot10 由右键菜单在图库中指定，对应 image_2 ~ image_10 端口。 */
 const MAX_REF_SLOTS = 10;
+
+/* ============================================================
+ *  多参考图槽位
+ * ------------------------------------------------------------
+ * 需求：同一张图可以同时占多个参考位（如既是第2又是第3参考图），
+ *       缩略图左上角要把这些编号并排显示出来。
+ *
+ * 数据模型：
+ *   item.slots = [2, 3, 5]   有序数组，存该图占用的所有槽位（不含 1）
+ *   槽位 1（主参考图）不写进 item.slots —— 它就是「图库当前选中的图」，
+ *   由 galleryPreviewIndex 决定，是隐式的，不需要每张图都记一份。
+ *
+ * 为什么保留 item.slot：
+ *   历史代码里到处是 `img.slot === n` 的判断。为了不遗漏改动，
+ *   这里保留 slot 作为「主槽位」（= slots[0]），
+ *   读写统一走下面的辅助函数，旧代码即使直接读 slot 也能拿到合理值。
+ * ============================================================ */
+
+/** 取某张图占用的所有槽位（不含 1），升序去重 */
+function getItemSlots(item) {
+    if (!item) return [];
+    if (Array.isArray(item.slots)) {
+        return item.slots.filter(n => typeof n === 'number' && n >= 2 && n <= MAX_REF_SLOTS);
+    }
+    /* 兼容旧数据：只有一个 slot 字段 */
+    if (typeof item.slot === 'number' && item.slot >= 2 && item.slot <= MAX_REF_SLOTS) {
+        return [item.slot];
+    }
+    return [];
+}
+
+/** 写回槽位数组，并同步 slot 字段（供旧代码读取） */
+function setItemSlots(item, arr) {
+    if (!item) return;
+    const clean = [...new Set(arr.filter(n => typeof n === 'number' && n >= 2 && n <= MAX_REF_SLOTS))]
+        .sort((a, b) => a - b);
+    item.slots = clean;
+    item.slot = clean.length ? clean[0] : null;
+}
+
+/** 该图是否占用了某个槽位 */
+function hasSlot(item, n) {
+    return getItemSlots(item).includes(n);
+}
+
+/** 清除全部图的某个槽位（同一编号只能有一张图） */
+function clearSlotFromAll(n) {
+    imageLibrary.forEach((img) => {
+        if (!img) return;
+        const cur = getItemSlots(img);
+        if (cur.includes(n)) setItemSlots(img, cur.filter(x => x !== n));
+    });
+}
+
+/* ============================================================
+ *  局部刷新：只更新「槽位 1」对应的两个格子
+ * ------------------------------------------------------------
+ * 背景：
+ *   缩略图左上角的红色编号是渲染时画进 DOM 的。
+ *   用户点选另一张图后，galleryPreviewIndex 变了，
+ *   但图库 DOM 没有重建，于是「1」还停在原来那张图上。
+ *
+ * 为什么不用 renderGallery()：
+ *   它整块重建 DOM —— 几十上百个格子全部重来，
+ *   会丢滚动位置、打断图片加载，代价太大，
+ *   而这里只变了两个格子的角标。
+ *
+ * 做法：
+ *   记下上一次的选中索引，把「旧选中」和「新选中」两个格子
+ *   的徽标区域重画即可。多参考图模式下才需要（单图模式不画 1）。
+ * ============================================================ */
+let _lastSlot1Index = -1;
+
+function refreshSlot1Badges() {
+    /* 单图模式不显示槽位 1，无需处理 */
+    if (typeof getRefSlotCount !== 'function') return;
+    if (getRefSlotCount() < 2) { _lastSlot1Index = -1; return; }
+    if (typeof galleryList === 'undefined' || !galleryList) return;
+
+    const cur = galleryPreviewIndex;
+    if (cur === _lastSlot1Index) return;
+
+    const paint = function (idx) {
+        const el = galleryList.querySelector('.gallery-item[data-index="' + idx + '"]');
+        if (!el) return;
+        const item = imageLibrary[idx];
+        if (!item) return;
+
+        /* ---- 先把旧的参考图视觉清理干净 ----
+           包括编号组和红色遮罩。
+           之前只在「还有槽位」时补画遮罩，却从不移除，
+           导致某图失去槽位 1 后：
+             · 数字 1 消失了（组被重建）
+             · 红色遮罩却留在缩略图上（没有任何数字对应） */
+        const oldGroup = el.querySelector('.slot-badge-group');
+        if (oldGroup) oldGroup.remove();
+        const oldOverlay = el.querySelector('.source-overlay[class*="source-slot-"]');
+        if (oldOverlay) oldOverlay.remove();
+
+        const slots = getItemSlots(item);
+        const display = (idx === galleryPreviewIndex) ? [1, ...slots] : slots;
+
+        /* 没有任何槽位：清理完就结束（不再有红色遮罩） */
+        if (display.length === 0) return;
+
+        /* 有槽位：补回红色遮罩 + 编号组 */
+        const ov = document.createElement('div');
+        ov.className = 'source-overlay source-slot-' + display[0];
+        el.appendChild(ov);
+
+        const group = document.createElement('div');
+        group.className = 'source-badge slot-badge-group';
+        display.forEach(function (num) {
+            const chip = document.createElement('span');
+            /* 槽位 1 = 主参考图，用更大的块区分 */
+            chip.className = (num === 1) ? 'slot-chip is-main' : 'slot-chip';
+            chip.textContent = num;
+            group.appendChild(chip);
+        });
+        el.appendChild(group);
+    };
+
+    /* 旧选中：去掉它的 1（若仍有其它槽位，paint 会重画） */
+    if (_lastSlot1Index >= 0 && _lastSlot1Index !== cur) paint(_lastSlot1Index);
+    /* 新选中：加上 1 */
+    if (cur >= 0) paint(cur);
+
+    _lastSlot1Index = cur;
+}
+window.refreshSlot1Badges = refreshSlot1Badges;
+
+/** 找到占用某槽位的图 */function findItemBySlot(n) {
+    for (const it of imageLibrary) {
+        if (it && hasSlot(it, n)) return it;
+    }
+    return null;
+}
 
 /* ============================================================
  * ★ 图像加载节点判定（主图注入的唯一入口）
@@ -4457,25 +5050,39 @@ async function openImageViewer(src, item) {
         box.style.cssText = 'position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:60px 40px;box-sizing:border-box;';
 
         const v = document.createElement('video');
-        v.src = src;
+        /* ★ 与两个预览窗一致：先取 blob 缓存地址再播放。
+           ------------------------------------------------------------
+           这里原来直接 v.src = src（ComfyUI 的 /view 外链），
+           所以出现「中央预览窗不卡了、弹窗还卡」——
+           弹窗是唯一没走缓存的播放路径。
+           注意 getPlayableVideoUrl 是异步的，播放逻辑要放到 then 里，
+           避免 src 还没就绪就开始 play。 */
         v.controls = true;
         v.autoplay = true;
         v.loop = true;
         v.playsInline = true;
         v.setAttribute('playsinline', '');
         v.style.cssText = 'max-width:100%;max-height:100%;width:auto;height:auto;border-radius:8px;box-shadow:0 20px 60px rgba(0,0,0,0.6);outline:none;background:#000;';
-        /* 先静音自动播放，成功后取消静音（浏览器策略要求） */
+        v.preload = 'auto';
+        /* 弹窗有原生控制条，默认静音播放即可（用户可自行开声音）。
+           音频是 32kHz 非常规采样率，静音可避免不必要的音频解码与时钟同步。 */
         v.muted = true;
-        v.addEventListener('canplay', function () {
-            const p = v.play();
-            if (p && typeof p.catch === 'function') {
-                p.then(function () { v.muted = false; }).catch(function () { });
+        getPlayableVideoUrl(src).then(function (playable) {
+            if (!v.isConnected) return;      // 期间已关闭弹窗
+            v.src = playable;
+            /* ★ 互斥播放：弹窗优先，播放它会自动暂停其它预览窗的视频 */
+            if (typeof playVideoExclusive === 'function') {
+                playVideoExclusive(v);
             } else {
-                v.muted = false;
+                const p = v.play();
+                if (p && p.catch) p.catch(function () { });
             }
-        }, { once: true });
+        });
 
         box.appendChild(v);
+        /* 挂上停滞监控：浏览器偶尔会把播放推进挂起，
+           监控会自动 seek 唤醒，避免「时间不走也不报错」的卡死。 */
+        if (typeof watchVideoStall === 'function') watchVideoStall(v);
         overlay.appendChild(box);
 
         /* 右上角关闭按钮 */
@@ -4962,22 +5569,65 @@ function showContextMenu(e, index) {
     const slotBox = document.getElementById('contextSlotItems');
     if (slotBox) {
         const cur = imageLibrary[index];
-        const curSlot = cur ? cur.slot : null;
+        const curSlots = cur ? getItemSlots(cur) : [];
         /* 已被其它图占用的编号，菜单里照样可点（点了会抢占），但加提示 */
         const usedMap = {};
         for (const img of imageLibrary) {
-            if (img && img.slot) usedMap[img.slot] = img.name || '未命名';
+            if (!img) continue;
+            getItemSlots(img).forEach((n) => {
+                if (img === cur) return;      // 自己占的不算「被别人占用」
+                usedMap[n] = img.name || '未命名';
+            });
         }
         let html = '';
+
+        /* ★ 第 1 参考图（主参考图）单独一条
+           ------------------------------------------------------------
+           槽位 1 与其他槽位本质不同：它不代表「某张图上的标记」，
+           而是「图库当前选中的那张图」。
+           所以：
+             · 设为第 1 参考图 = 选中这张图（galleryPreviewIndex 指向它）
+             · 取消第 1 参考图 = 取消选中（galleryPreviewIndex = -1）
+           判断依据也因此不同：不是看 item.slots，而是看它是不是当前预览项。
+
+           这一条在单图工作流下也照常提供 —— 它等价于「选中这张图」，
+           是通用操作；只是单图模式下选中图不画红色标记而已。 */
+        const isMainSlot = (index >= 0 && galleryPreviewIndex === index);
+        if (isMainSlot) {
+            html += '<div class="menu-item danger" data-action="unset-slot-1">'
+                + '<span class="color-dot cross">'
+                + '<svg viewBox="0 0 24 24"><path d="M6 6 L18 18"/><path d="M18 6 L6 18"/></svg>'
+                + '</span> 取消第 1 参考图（主参考图）'
+                + '</div>';
+        } else {
+            html += '<div class="menu-item" data-action="set-slot-1">'
+                + '<span class="color-dot red"></span> 设为第 1 参考图（主参考图）'
+                + '</div>';
+        }
+        html += '<div class="menu-divider"></div>';
+
         for (let n = 2; n <= MAX_REF_SLOTS; n++) {
-            const isCur = (curSlot === n);
+            const isCur = curSlots.includes(n);
             const usedBy = usedMap[n];
-            const suffix = isCur
-                ? ' <span style="opacity:.55">（当前）</span>'
-                : (usedBy ? ' <span style="opacity:.55">· 已占用</span>' : '');
-            html += '<div class="menu-item" data-action="set-slot-' + n + '">'
-                + '<span class="color-dot red"></span> 设为第 ' + n + ' 参考图'
-                + suffix + '</div>';
+            if (isCur) {
+                /* 本图已占用该编号 → 这一条变成「取消第 N 参考图」
+                   ------------------------------------------------------------
+                   改成逐项切换而不是在底部放一个「取消参考标记」：
+                   统一取消会把这张图的所有编号一起清掉，
+                   在参考图框里右键时根本分不清自己取消的是哪一个 →
+                   逐项取消，语义明确，也不会误伤其它槽位。
+                   图标用红叉而不是红点，让人一眼看出这是「移除」操作。 */
+                html += '<div class="menu-item danger" data-action="unset-slot-' + n + '">'
+                    + '<span class="color-dot cross">'
+                    + '<svg viewBox="0 0 24 24"><path d="M6 6 L18 18"/><path d="M18 6 L6 18"/></svg>'
+                    + '</span> 取消第 ' + n + ' 参考图'
+                    + '</div>';
+            } else {
+                html += '<div class="menu-item" data-action="set-slot-' + n + '">'
+                    + '<span class="color-dot red"></span> 设为第 ' + n + ' 参考图'
+                    + (usedBy ? ' <span style="opacity:.55">· 已占用</span>' : '')
+                    + '</div>';
+            }
         }
         slotBox.innerHTML = html;
     }
@@ -5060,37 +5710,89 @@ contextMenu.addEventListener('click', function(e) {
     /* ★ 通用 slot 处理：支持 slot2 ~ slot10
        原来只有 set-slot-2 / set-slot-3 两个分支，
        现在按 data-action 里的编号动态处理，新增编号无需再改代码。 */
-    const slotMatch = action.match(/^set-slot-(\d+)$/);
-    if (slotMatch) {
-        const n = parseInt(slotMatch[1], 10);
-        if (n >= 2 && n <= MAX_REF_SLOTS) {
-            /* ★ 视频不能作为参考图
-               ------------------------------------------------------------
-               参考图最终会被当作图像喂进工作流（image_N 输入），
-               视频交给 ComfyUI 的图像输入节点没有意义。
-               这里直接拦截，避免用户设了一个「看起来生效、
-               执行时才报错」的参考标记。 */
-            if (window.VideoMode && window.VideoMode.isVideoItem(item)) {
-                appendSystemMsg('⚠️ 视频不能设置为参考图，请选择图片');
-                hideContextMenu();
-                return;
+    /* ============================================================
+     *  第 1 参考图（主参考图）= 图库当前选中的那张图
+     * ------------------------------------------------------------
+     * 它不写进 item.slots，只通过 galleryPreviewIndex 表达，
+     * 所以这两个动作直接操作「选中状态」而不是槽位数组。
+     * ============================================================ */
+
+    /* 设为第 1 参考图 → 选中这张图 */
+    if (action === 'set-slot-1') {
+        if (item) {
+            const idx = imageLibrary.indexOf(item);
+            if (idx >= 0) {
+                /* 复用 selectImage：它会设 galleryPreviewIndex、
+                   更新高亮、刷新预览窗，与本点击选中完全等价 */
+                if (typeof selectImage === 'function') {
+                    selectImage(idx);
+                } else {
+                    galleryPreviewIndex = idx;
+                    updateGalleryHighlight();
+                    refreshGalleryPreview();
+                }
+                appendSystemMsg('📌 已设为第 1 参考图（主参考图）：' + (item.name || ''));
             }
-            /* 同一编号只能有一张图：先清掉占用该编号的旧图 */
-            imageLibrary.forEach(img => { if (img.slot === n) img.slot = null; });
-            item.slot = n;
-            appendSystemMsg('📌 已设置 "' + item.name + '" 为第 ' + n + ' 参考图（红色标记 · 对应 image_' + n + '）');
-            renderGallery();
-            refreshGalleryPreview();
         }
         hideContextMenu();
         return;
     }
 
-    if (action === 'clear-slot') {
-        item.slot = null;
-        appendSystemMsg('🧹 已取消 "' + item.name + '" 的参考标记');
-        renderGallery();
-        refreshGalleryPreview();
+    /* 取消第 1 参考图 → 取消选中（等于点空白处） */
+    if (action === 'unset-slot-1') {
+        /* clearGallerySelection 是「点空白处」的完整实现：
+           清预览项 + 清多选，两套状态都收拾干净。
+           直接复用它，避免这里只清一半、留下残留高亮。 */
+        if (typeof clearGallerySelection === 'function') {
+            clearGallerySelection();
+        } else {
+            galleryPreviewIndex = -1;
+            updateGalleryHighlight();
+            refreshGalleryPreview();
+        }
+        appendSystemMsg('🧹 已取消第 1 参考图（主参考图）');
+        hideContextMenu();
+        return;
+    }
+
+    const slotMatch = action.match(/^set-slot-(\d+)$/);
+    if (slotMatch) {
+        const n = parseInt(slotMatch[1], 10);
+        if (n >= 2 && n <= MAX_REF_SLOTS) {
+            /* ★ 统一走 assignRefSlot：拖拽入框与右键菜单共用同一套逻辑，
+               多槽位的累加、抢占判定只需维护一处。
+               （assignRefSlot 内部已包含视频拦截） */
+            if (typeof assignRefSlot === 'function') {
+                assignRefSlot(item, n);
+            }
+        }
+        hideContextMenu();
+        return;
+    }
+
+    /* ★ 取消该图的某一个参考位（其它槽位保持不变）
+       ------------------------------------------------------------
+       替代原来的「取消参考标记」——那条会把这张图的所有编号一起清掉，
+       在参考图框里右键时根本分不清取消的是哪一个。
+       现在每个「设为第 N 参考图」在自己的编号上会变成「取消第 N 参考图」，
+       点哪条就只影响哪个编号。 */
+    const unsetMatch = action.match(/^unset-slot-(\d+)$/);
+    if (unsetMatch) {
+        const n = parseInt(unsetMatch[1], 10);
+        if (n >= 2 && n <= MAX_REF_SLOTS && item) {
+            const before = getItemSlots(item);
+            if (before.includes(n)) {
+                setItemSlots(item, before.filter(x => x !== n));
+                const left = getItemSlots(item);
+                appendSystemMsg('🧹 已取消 "' + (item.name || '')
+                    + '" 的第 ' + n + ' 参考图标记'
+                    + (left.length ? '（该图仍占用第 ' + left.join('、') + ' 参考图）' : ''));
+                renderGallery();
+                refreshGalleryPreview();
+            }
+        }
+        hideContextMenu();
+        return;
     }
 
     hideContextMenu();
@@ -6308,7 +7010,7 @@ function clearAllImages() {
     return false;   // 用户取消
   }
 
-  imageLibrary.forEach(img => img.slot = null);
+  imageLibrary.forEach(img => { if (img) setItemSlots(img, []); });
   imageLibrary = [];
   currentImageIndex = -1;
   galleryPreviewIndex = -1;
@@ -7063,7 +7765,13 @@ function renderGallery() {
       emptyMsg.style.justifyContent = 'center';
       emptyMsg.style.textAlign = 'center';
       emptyMsg.style.zIndex = '5';
-      emptyMsg.style.pointerEvents = 'none';
+      /* ★ 原来是 pointer-events:none（纯展示，不拦点击）。
+         现在改成可点击：图库为空时整块区域就是「往这里拖 / 点这里加」
+         的唯一入口，让它可点比只显示文字更好用。 */
+      emptyMsg.style.pointerEvents = 'auto';
+      emptyMsg.style.cursor = 'pointer';
+      emptyMsg.style.borderRadius = '8px';
+      emptyMsg.style.transition = 'background .15s';
       emptyMsg.style.color = '#e8e8e8';
       emptyMsg.style.fontSize = '14px';
       emptyMsg.style.lineHeight = '2';
@@ -7072,8 +7780,21 @@ function renderGallery() {
       emptyMsg.innerHTML =
           '<div style="font-size:34px;line-height:1.4;margin-bottom:6px;">📭</div>' +
           '<div style="font-weight:600;margin-bottom:10px;">暂无内容</div>' +
-          '<div style="font-size:13px;color:#c8c8c8;">点击「添加图片 / 视频」上传<br>或点击中央预览区的「传库」按钮</div>' +
+          '<div style="font-size:13px;color:#c8c8c8;">点击此处上传图片 / 视频<br>或拖拽文件到这里</div>' +
           '<div style="font-size:12.5px;color:#9a9a9a;margin-top:14px;padding-top:12px;border-top:1px dashed rgba(255,255,255,0.15);">CTRL + 左键 = 多选　·　ALT + 左键 = 对比</div>';
+
+      /* 悬停反馈 + 点击打开文件选择器 */
+      emptyMsg.addEventListener('mouseenter', function () {
+          emptyMsg.style.background = 'rgba(var(--accent-rgb, 78, 155, 239), 0.08)';
+      });
+      emptyMsg.addEventListener('mouseleave', function () {
+          emptyMsg.style.background = 'transparent';
+      });
+      emptyMsg.addEventListener('click', function (e) {
+          e.stopPropagation();
+          const fi = document.getElementById('fileInput');
+          if (fi) fi.click();
+      });
   
       galleryList.style.position = 'relative';
       galleryList.appendChild(emptyMsg);
@@ -7092,17 +7813,46 @@ function renderGallery() {
        看起来就是「点 A 亮了 B」「减选减错了」。
        把索引挂在元素上，比对就永远准。 */
     div.dataset.index = String(index);
+
+    /* 先判定是否为视频：下面的拖拽开关和缩略图渲染都要用到 */
+    const _isVideoItem = !!(window.VideoMode && window.VideoMode.isVideoItem(item));
+
+    /* ★ 允许把缩略图拖到预览窗的参考图框里
+       ------------------------------------------------------------
+       用 HTML5 原生拖拽，dataTransfer 里带库内索引，
+       预览窗网格的格子负责接收并设置 slot。
+       视频不允许拖入（参考图必须是图片，与右键菜单的规则一致）。 */
+    if (!_isVideoItem) {
+        div.setAttribute('draggable', 'true');
+        div.addEventListener('dragstart', function (e) {
+            try {
+                e.dataTransfer.setData('text/x-bluebox-index', String(index));
+                e.dataTransfer.setData('text/plain', String(index));
+                e.dataTransfer.effectAllowed = 'copy';
+            } catch (err) { }
+            div.classList.add('dragging');
+            /* 让拖拽时的半透明缩略图小一点，不挡住目标格子 */
+            const im = div.querySelector('img');
+            if (im) { try { e.dataTransfer.setDragImage(im, 27, 27); } catch (err) { } }
+        });
+        div.addEventListener('dragend', function () {
+            div.classList.remove('dragging');
+        });
+    }
     /* ★ 视频条目：缩略图可能还没生成（首帧异步抓取中）
        此时用占位底色 + ▶ 标记，避免出现 src="null" 的破图 */
-    const _isVideoItem = !!(window.VideoMode && window.VideoMode.isVideoItem(item));
     const _thumbSrc = item.thumbnail || (item.base64 ? ("data:image/jpeg;base64," + item.base64) : "");
     div.innerHTML = `
       ${_thumbSrc
         ? `<img src="${_thumbSrc}" alt="${item.name}"${_isVideoItem ? ' style="background:rgba(0,0,0,0.4);"' : ""}>`
         : (_isVideoItem
-            ? `<div class="gallery-thumb-placeholder">▶</div>`
+            /* 首帧还没抓到时用纯底色占位。
+               这里不再画 ▶ —— 视频标记统一由下面的
+               .gallery-video-badge（胶片齿带）负责，
+               两处都画会出现两个三角叠在一起。 */
+            ? `<div class="gallery-thumb-placeholder"></div>`
             : `<img alt="${item.name}">`)}
-      ${_isVideoItem ? '<div class="gallery-video-badge">▶</div>' : ""}
+      ${_isVideoItem ? '<div class="gallery-video-badge"></div>' : ""}
       <div class="gallery-item-del" data-index="${index}">×</div>
     `;
 
@@ -7117,10 +7867,31 @@ function renderGallery() {
        但它们其实是能设置成功的（右键菜单支持到 10），
        造成「设了却没任何视觉反馈」的割裂感。
        现在按范围判断，新增编号无需再改这里。 */
-    if (typeof item.slot === 'number' && item.slot >= 2 && item.slot <= MAX_REF_SLOTS) {
-        overlayClass = 'source-slot-' + item.slot;
-        badgeText = String(item.slot);
-        badgeClass += ' badge-slot badge-slot-' + item.slot;
+    /* ★ 参考图标记（多槽位）
+       ------------------------------------------------------------
+       规则：
+         · item.slots 里的编号（2~10）→ 全部并排显示
+         · 槽位 1（主参考图）= 图库当前选中的那张图（多参考图模式下）
+           选中图的缩略图也画红色遮罩 + 数字 1
+         · 单图模式（工作流只有 1 个图输入）不显示任何红色标记，
+           保持原来的简洁外观
+
+       为什么要判断模式：单图模式下「选中即主图」是理所当然的事，
+       再套一层红色遮罩反而显得多余，也和图片原有的「生成/编辑」徽标冲突。 */
+    const _slots = getItemSlots(item);
+    const _multiMode = (typeof getRefSlotCount === 'function') && getRefSlotCount() >= 2;
+    const _isMainSelected = _multiMode
+        && galleryPreviewIndex >= 0
+        && imageLibrary[galleryPreviewIndex] === item;
+    /* 槽位 1 与其它槽位一起排序显示 */
+    const _displaySlots = _isMainSelected ? [1, ..._slots] : _slots.slice();
+
+    if (_displaySlots.length > 0) {
+        overlayClass = 'source-slot-' + _displaySlots[0];
+        /* 标记用「组」渲染，而不是单个 badgeText */
+        badgeClass = 'source-badge slot-badge-group';
+        badgeText = '';
+        div.dataset.slotChips = _displaySlots.join(',');
     } else {
         let isEdited = !!item._fromEditor;
         let isGenerated = !!item._fromChat;
@@ -7148,7 +7919,27 @@ function renderGallery() {
         div.appendChild(overlay);
     }
 
-    if (badgeText) {
+    if (div.dataset.slotChips) {
+        /* 多编号：并排渲染每个数字 */
+        const group = document.createElement('div');
+        group.className = 'source-badge slot-badge-group';
+        div.dataset.slotChips.split(',').forEach((raw) => {
+            /* ★ dataset 取出来的是字符串（"1"），必须转成数字再比较
+               ------------------------------------------------------------
+               之前写的是 num === 1，而 num 是字符串 "1"，
+               严格相等永远为 false —— 主参考图标识的 is-main 从未生效，
+               所以拖动/重绘后那个「1」就变回小号了。
+               这里统一 Number() 转换。 */
+            const num = Number(raw);
+            const chip = document.createElement('span');
+            /* 槽位 1 = 主参考图，用更大的块区分 */
+            chip.className = (num === 1) ? 'slot-chip is-main' : 'slot-chip';
+            chip.textContent = raw;
+            group.appendChild(chip);
+        });
+        div.appendChild(group);
+        delete div.dataset.slotChips;
+    } else if (badgeText) {
         const badge = document.createElement('div');
         badge.className = badgeClass;
         badge.textContent = badgeText;
@@ -7458,23 +8249,109 @@ function addImageFromUrl(imageUrl) {
   }
 }
 
-document.getElementById("fileInput").addEventListener("change", async e => {
-  const files = Array.from(e.target.files);
-  if (!files.length) return;
+/* ============================================================
+ *  导入文件到图库（图片 + 视频）
+ * ------------------------------------------------------------
+ * 原来只有「添加图片/视频」按钮能导入视频，从桌面拖入只认图片，
+ * 因为拖拽那里单独写了一份「只处理 image/」的简化逻辑。
+ *
+ * 现在把两者合并成这一个函数：
+ *   · 图片：压缩出 thumbnail / preview 两档，转 dataURL；
+ *   · 视频：original 用 blob URL（不转 base64，mp4 太大会撑爆内存），
+ *           thumbnail 用首帧封面，文件本体存 IndexedDB 供视频编辑器读取。
+ * 按钮和拖拽都调它，行为天然一致，不会再出现「拖入不支持视频」。
+ * ============================================================ */
+/* ============================================================
+ *  点击空参考图框 → 选图 → 导入图库 → 自动填入该槽位
+ * ------------------------------------------------------------
+ * 只允许图片：参考图最终喂给 ComfyUI 的图像输入节点，
+ * 视频没有意义，所以这里用独立的 file input 并限定 image/*。
+ *
+ * 流程：
+ *   1. 弹出系统文件选择器
+ *   2. 导入到图库（复用 importFilesToLibrary，缩略图/预览一并生成）
+ *   3. 把新导入的那张图设为第 n 参考图
+ *   4. 槽位 1 特殊处理：它代表「当前选中的图」，所以导入后直接选中它
+ * ============================================================ */
+function pickImageForSlot(n) {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'image/*';
+    input.style.display = 'none';
+    document.body.appendChild(input);
 
+    input.addEventListener('change', async function () {
+        const file = input.files && input.files[0];
+        try { input.remove(); } catch (e) { }
+
+        if (!file) return;                       // 用户取消
+        if (!file.type.startsWith('image/')) {   // 双保险：某些系统 type 为空
+            if (!/\.(png|jpe?g|webp|gif|bmp|avif)$/i.test(file.name || '')) {
+                appendSystemMsg('⚠️ 只能选择图片作为参考图');
+                return;
+            }
+        }
+
+        try {
+            /* 记住导入前的库长度，导入后取新增的那一项 */
+            const before = imageLibrary.length;
+            /* ★ 关键：selectAfter = false
+               ------------------------------------------------------------
+               空框选图的本意是「给第 N 个参考位补一张图」，
+               而不是「换掉当前主参考图」。
+               如果这里照常选中新图，框 1 就会被这张新图顶掉 ——
+               于是每次给 2、3、4 号格子选图，框 1 都变成同一张，
+               原有主图被悄悄替换掉。
+               所以导入时不选中；只有 n === 1 时才主动选中。 */
+            await importFilesToLibrary([file], { selectAfter: false });
+            if (imageLibrary.length <= before) {
+                appendSystemMsg('⚠️ 图片导入失败');
+                return;
+            }
+            const newItem = imageLibrary[imageLibrary.length - 1];
+
+            if (n === 1) {
+                /* 槽位 1 = 主参考图 = 当前选中的图，
+                   所以直接选中它，而不是写 slots */
+                const idx = imageLibrary.indexOf(newItem);
+                galleryPreviewIndex = idx;
+                if (typeof selectImage === 'function') selectImage(idx);
+                renderGallery();
+                refreshGalleryPreview();
+                appendSystemMsg('📌 已导入并设为主参考图：' + (newItem.name || ''));
+            } else {
+                if (typeof assignRefSlot === 'function') {
+                    assignRefSlot(newItem, n);
+                }
+                appendSystemMsg('📌 已导入并设为第 ' + n + ' 参考图：' + (newItem.name || ''));
+            }
+        } catch (err) {
+            console.error('[选图] 失败:', err);
+            appendSystemMsg('❌ 选图失败：' + err.message);
+        }
+    }, { once: true });
+
+    input.click();
+}
+window.pickImageForSlot = pickImageForSlot;
+
+/**
+ * 导入文件到图库。
+ * @param {File[]} files
+ * @param {object} [opts]
+ * @param {boolean} [opts.selectAfter=true] 导入后是否把它设为当前选中图。
+ *   默认 true（点「添加图片/视频」、拖入图库等常规路径都要选中新图）。
+ *   但从参考图空框里选图时必须传 false，
+ *   否则新图会顶掉框 1（主参考图）里原有的图。
+ */
+async function importFilesToLibrary(files, opts) {
+  const selectAfter = !(opts && opts.selectAfter === false);  if (!files || !files.length) return;
   let lastIndex = -1;
 
   for (const file of files) {
-    /* ★ 视频与图片分开处理
-       ------------------------------------------------------------
-       图片：压缩成 thumbnail / preview 两个尺寸（原来的逻辑）
-       视频：
-         · original 用 blob URL（不转 base64，mp4 太大会撑爆内存）
-         · thumbnail 用首帧抓图（图库格子显示的封面）
-         · preview 留空，预览窗会直接播放 <video>
-         · mediaKind 标记为 video，后续所有渲染据此分流 */
+    /* ★ 视频与图片分开处理 */
     const isVideo = file.type.startsWith("video/")
-      || /.(mp4|webm|mkv|mov|m4v|avi)$/i.test(file.name || "");
+      || /\.(mp4|webm|mkv|mov|m4v|avi)$/i.test(file.name || "");
 
     if (isVideo) {
       /* ★ 视频存 IndexedDB，而不是只用 blob URL
@@ -7549,11 +8426,17 @@ document.getElementById("fileInput").addEventListener("change", async e => {
   }
 
   renderGallery();
-  if (lastIndex >= 0) {
+  if (lastIndex >= 0 && selectAfter) {
     galleryPreviewIndex = lastIndex;
     selectImage(lastIndex);
   }
+  return lastIndex;
+}
 
+document.getElementById("fileInput").addEventListener("change", async e => {
+  const files = Array.from(e.target.files);
+  if (!files.length) return;
+  await importFilesToLibrary(files);
   document.getElementById("fileInput").value = "";
 });
 
@@ -8250,6 +9133,48 @@ function appendMsg(role, text, extraData){
 
        const finishAdd = async (w, h) => {
       let b64 = extraData.base64 || null;
+
+      /* ★ 视频结果不能走图片压缩
+         ------------------------------------------------------------
+         这里原来无条件对 imageUrl 做 compressImage。
+         视频生成完之后 imageUrl 是 mp4，浏览器当然解不出图，
+         于是连刷两遍：
+           [compressImage] createImageBitmap 失败 … The source image could not be decoded.
+           [compressImage] 图片解码失败
+         而且缩略图也永远补不上。
+
+         现在的做法：视频走 captureFirstFrame 抓首帧当封面，
+         完全不经过图片解码路径。 */
+      const _isVideoResult = !!(window.VideoMode &&
+          (window.VideoMode.isVideoName(extraData.filename || imageUrl) ||
+           window.VideoMode.isVideoUrl(imageUrl)));
+
+      if (_isVideoResult) {
+          let cover = null;
+          try {
+              if (window.VideoMode && window.VideoMode.captureFirstFrame) {
+                  cover = await window.VideoMode.captureFirstFrame(imageUrl, { maxWidth: 320 });
+              }
+          } catch (e) {
+              console.warn('[视频封面] 抓首帧失败:', e);
+          }
+          await addSnapshot({
+              source: extraData._fromEditor ? 'edited' : 'generated',
+              original: imageUrl,
+              thumbnail: cover || null,       // 拿不到封面时留空，由图库画占位
+              base64: null,                   // 视频不产生 base64
+              filename: extraData.filename || ('snap_' + Date.now() + '.mp4'),
+              workflowName: extraData.workflowName || currentExecutingWorkflowName || '',
+              prompt: extraData.prompt || '',
+              mediaKind: 'video',
+              width: w || null,
+              height: h || null,
+              elapsed: extraData.elapsed || null,   // 与图片分支保持一致，避免引用未定义变量
+              extraMeta: extraData
+          });
+          return;
+      }
+
       /* ★ 同时产出一张真正的小缩略图（256px JPEG）。
          旧实现 thumbnail 直接存原图 URL，导致图库网格、快照条全部按
          原图（如 2368×3552，解码约占 34MB 位图）渲染，多张后内存暴涨。
@@ -9020,8 +9945,22 @@ function refreshParamsPopup() {
         currentWorkflowId = null;
         window._displayedWorkflowId = null;
 
+        /* ★ 工作流对象也要清掉
+           ------------------------------------------------------------
+           原来只清了 currentWorkflowId，_currentWorkflowObj 还留着
+           上一次的工作流内容；参考图槽位数正是从它算出来的，
+           于是「取消选择后网格仍然显示」。
+           清空后判定为 0 个图输入，网格随之消失。 */
+        window._currentWorkflowObj = null;
+        window._currentWorkflowJson = null;
+
         // 同步右侧参数面板：清空并显示"请先选择工作流"提示
         refreshParamsPopup();
+
+        /* 预览窗按「无工作流」重新判定：多参考图网格应回到单图/空态 */
+        if (typeof syncPreviewAfterWorkflowChange === 'function') {
+            syncPreviewAfterWorkflowChange();
+        }
     });
 })();
 
@@ -10392,6 +11331,10 @@ function loadWorkflowById(id) {
     /* ★ 3) 最后渲染参数栏（其中的提示词输入依 _promptAnalysis.frozen 冻结） */
     refreshParamsPopup();        
 
+    /* ★ 4) 工作流换了 → 预览窗形态要重新判定
+           （单图 / 多参考图网格取决于本工作流的 LoadImage 数量） */
+    syncPreviewAfterWorkflowChange();
+
         const wfId = currentWorkflowId || 'default';
     if (!seedStates[wfId]) {
       seedStates[wfId] = { nodes: {} };
@@ -11169,6 +12112,8 @@ function toggleComfyUIParams() {
                 }
                 window._currentWorkflowJson = wf.json;
                 buildWorkflowGraph(JSON.stringify(window._currentWorkflowObj));
+                /* 工作流对象刚重建 → 预览窗形态（单图/网格）需重新判定 */
+                syncPreviewAfterWorkflowChange();
             } catch(e) {
                 console.error('❌ toggleComfyUIParams 失败:', e);
                 const container = document.getElementById('workflowGraphPopup');
@@ -12391,7 +13336,10 @@ const currentItem = (galleryPreviewIndex >= 0 && imageLibrary[galleryPreviewInde
     }
 
     for (let n = 2; n <= MAX_REF_SLOTS; n++) {
-        const img = imageLibrary.find(x => x.slot === n);
+        /* 多槽位：某图可能同时占多个编号，按槽位精确定位 */
+        const img = (typeof findItemBySlot === 'function')
+            ? findItemBySlot(n)
+            : imageLibrary.find(x => x.slot === n);
         if (img) slotMap[n] = img.original;
     }
 
@@ -12613,9 +13561,14 @@ const currentItem = (galleryPreviewIndex >= 0 && imageLibrary[galleryPreviewInde
             appendSystemMsg('📤 已注入 slot' + slotKey + ' → 节点 ' + nodeKey + ': ' + uploadedName);
         }
 
-        if (loadImageNodes.length > 3) {
-            appendSystemMsg('⚠️ 工作流有 ' + loadImageNodes.length + ' 个 LoadImage 节点，仅前3个被映射');
-        }
+        /* ★ 这里原来有一句「超过 3 个 LoadImage，仅前3个被映射」的警告。
+           它是槽位上限只有 3 时的遗留代码。现在槽位已扩到
+           MAX_REF_SLOTS（10）个，映射数量由 mappedCount 决定，
+           注入循环也完整覆盖 mappedCount 个 ——
+           那句警告会把正常的 4~10 图工作流误报成「只映射了前3个」，
+           已经删除。
+           真正的上限提示在上面 missingSlots 分支里
+           （超过 MAX_REF_SLOTS 时才提示）。 */
 
     } else if (loadImageCount === 1) {
         const nodeKey = loadImageNodes[0];
@@ -12643,6 +13596,66 @@ const currentItem = (galleryPreviewIndex >= 0 && imageLibrary[galleryPreviewInde
     }
     if (loadImageCount >= 3 && !slotMap[3]) {
         appendSystemMsg('ℹ️ 工作流需要第3张参考图，请右键设置第三参考图（紫色标记）');
+    }
+
+    /* ============================================================
+     *  ★ 视频注入：处理 LoadVideo 节点
+     * ------------------------------------------------------------
+     * 之前这里只处理 LoadImage（图片），完全不认 LoadVideo。
+     * 于是视频类工作流（如 VSR 超分、插帧）执行时，
+     * LoadVideo.inputs.file 永远是工作流里写死的那个旧文件名 ——
+     * 表现就是「主页选了什么视频都没用，永远跑同一个旧视频」。
+     *
+     * 规则（与图片按类型自动对应）：
+     *   · 当前图标选中的是视频 → 注入到 LoadVideo
+     *   · 选中是图片时，若图库里有视频，则用最近使用的那个视频
+     *   · 多个 LoadVideo 节点时，全部注入同一个视频
+     *     （VSR 这类工作流通常只有一个视频输入）
+     * ============================================================ */
+    const _videoNodes = [];
+    for (const k in workflow) {
+        const nd = workflow[k];
+        if (!nd) continue;
+        const t = String(nd.class_type || nd.type || '').toLowerCase();
+        if (t === 'loadvideo') _videoNodes.push(k);
+    }
+
+    if (_videoNodes.length > 0) {
+        /* 找要注入的视频素材 */
+        let videoItem = null;
+        if (currentItem && window.VideoMode && window.VideoMode.isVideoItem(currentItem)) {
+            videoItem = currentItem;
+        }
+        if (!videoItem) {
+            /* 当前选中的不是视频：退回图库里最近添加的视频，
+               这样「选图片 + 跑视频工作流」时也不至于沿用旧文件 */
+            for (let i = imageLibrary.length - 1; i >= 0; i--) {
+                const it = imageLibrary[i];
+                if (it && window.VideoMode && window.VideoMode.isVideoItem(it)) {
+                    videoItem = it;
+                    break;
+                }
+            }
+        }
+
+        if (!videoItem) {
+            appendSystemMsg('⚠️ 工作流有 ' + _videoNodes.length
+                + ' 个 LoadVideo 节点，但图库里没有视频可注入，将沿用工作流内的原文件');
+        } else {
+            const _uploadedVideo = await uploadVideoToComfyUI(videoItem);
+            if (!_uploadedVideo) {
+                appendSystemMsg('❌ 视频上传失败，执行中止（避免又跑成旧视频）');
+                return null;
+            }
+            for (const vk of _videoNodes) {
+                const vn = workflow[vk];
+                if (!vn.inputs) vn.inputs = {};
+                vn.inputs.file = _uploadedVideo;
+                /* 清掉可能存在的预览缓存字段，避免面板仍显示旧缩略图 */
+                if ('video-preview' in vn.inputs) vn.inputs['video-preview'] = '';
+                appendSystemMsg('📤 已注入视频 → 节点 ' + vk + ': ' + _uploadedVideo);
+            }
+        }
     }
 
     if (pendingMask && pendingMask.maskImage) {
@@ -12805,6 +13818,8 @@ function clearAllWorkflows() {
     window._displayedWorkflowId = null;
     document.getElementById('jsonBox').value = '';
     window._currentWorkflowObj = null;
+    /* 当前工作流已移除 → 预览回到单图/空态，避免残留参考图网格 */
+    if (typeof syncPreviewAfterWorkflowChange === 'function') syncPreviewAfterWorkflowChange();
 
     _runtimeWorkflowCache = {};
     _runtimeModifiedNodes = {};
@@ -12884,6 +13899,8 @@ function deleteWorkflow(id, event) {
       window._displayedWorkflowId = null;
       document.getElementById('jsonBox').value = '';
       window._currentWorkflowObj = null;
+      /* 当前工作流已移除 → 预览回到单图/空态，避免残留参考图网格 */
+      if (typeof syncPreviewAfterWorkflowChange === 'function') syncPreviewAfterWorkflowChange();
     }
 
     purgeWorkflowRuntimeData(id);
@@ -14981,6 +15998,796 @@ function clearGallerySelection() {
     refreshGalleryPreview();    // 预览窗变空白
 }
 
+/* ============================================================
+ *  多参考图预览（多槽位网格）
+ * ------------------------------------------------------------
+ * 解决的痛点：
+ *   参考图靠图库里的红色遮罩 + 数字徽标标记。图一多就淹没在
+ *   噪声里，用户为了确认「第 3 张参考图到底设成了谁」要反复翻找。
+ *
+ * 做法：把「参考图 → 槽位」这层映射单独可视化出来。
+ *   预览窗按工作流需要的图数分成 N 个方框：
+ *     框1 = 主参考图（鼠标当前点选的图）
+ *     框2..N = 参考图 2..N
+ *   每个框中央标数字，和图库里的数字徽标一一对应。
+ *
+ * ★ 判定规则（刻意做到极简、可预测）：
+ *   槽位数 = 工作流中【官方 LoadImage 节点】的个数。
+ *   用户数一下工作流里有几个 LoadImage，就知道有几个框 ——
+ *   不做任何推断、兜底或猜测，避免界面出现用户无法解释的数字。
+ *
+ *   为什么只认官方 LoadImage：
+ *     BlueBoxLoadImage 这类自定义节点自带多端口，图片由节点自身
+ *     连线提供，不经过主页图库注入，因此不占用这里的槽位。
+ *     把它们算进来会让「框数」和「用户看到的 LoadImage 数」对不上。
+ *
+ *   0 个 → 文生图，不需要图（不显示网格）
+ *   1 个 → 保持原来的单张大图预览（不加数字）
+ *   ≥2 个 → 网格模式
+ *
+ * 超出工作流所需的参考图：
+ *   不画多余的框（否则用户不知道那些框代表什么），
+ *   改为在顶部用一行小字提示「已设置 M 张，本工作流只需 N 张」。
+ * ============================================================ */
+
+/** 取当前工作流对象（带回退，避免个别路径没赋值时判定失效） */
+function getCurrentWorkflowObj() {
+    if (window._currentWorkflowObj) return window._currentWorkflowObj;
+    /* 兜底：对象没赋值时，按 currentWorkflowId 从工作流列表里取一份解析结果。
+       ------------------------------------------------------------
+       为什么需要：_currentWorkflowObj 只有 11 个赋值点，
+       页面刚打开、或某些切换路径下它会短暂为空；
+       此时若直接判定为「0 个图输入」，网格就会消失，
+       用户看到的就是「刚才还在，忽然没了」。 */
+    try {
+        const id = window.currentWorkflowId || window._displayedWorkflowId;
+        if (id && typeof workflowList !== 'undefined' && Array.isArray(workflowList)) {
+            const wf = workflowList.find(w => w && w.id === id);
+            if (wf && wf.json) return JSON.parse(wf.json);
+        }
+    } catch (e) { /* 解析失败就当没有 */ }
+    return null;
+}
+window.getCurrentWorkflowObj = getCurrentWorkflowObj;
+
+/** 统计当前工作流中【官方 LoadImage】节点的个数 */
+function countWorkflowImageInputs() {
+    const wf = getCurrentWorkflowObj();
+    if (!wf) return 0;
+    let n = 0;
+    for (const k in wf) {
+        const node = wf[k];
+        if (!node) continue;
+        /* ★ 不要跳过 _hidden 的节点
+           ------------------------------------------------------------
+           _hidden 只是「在链路图里把节点藏起来」的界面标记
+           （见 toggleNodesHidden），它【不影响执行】，
+           节点照常参与生成、照常需要输入图。
+           之前这里写了 `if (node._hidden) continue;`，
+           结果用户把 LoadImage 图层藏起来后，
+           槽位判定变成 0，参考图网格整块消失 ——
+           这就是「刚才还在，忽然没了」的真正原因。 */
+        const t = String(node.class_type || node.type || '').toLowerCase();
+        /* 只认官方 LoadImage。
+           BlueBoxLoadImage 的图片来自节点内部，不走主页图库注入，
+           算进来会让框数和用户认知脱节。 */
+        if (t === 'loadimage') n++;
+    }
+    return n;
+}
+
+/** 取当前工作流需要展示的槽位数（0/1 表示不启用网格） */
+function getRefSlotCount() {
+    return countWorkflowImageInputs();
+}
+
+/* ============================================================
+ *  工作流变化后同步预览窗
+ * ------------------------------------------------------------
+ * 为什么需要这个函数：
+ *   预览窗的形态（单图 / 多槽位网格）取决于【当前工作流的图像输入
+ *   数量】。但 _currentWorkflowObj 在十多个地方被赋值
+ *   （loadWorkflowById、串联、还原备份……），
+ *   之前没有任何一处通知预览窗重新判定。
+ *
+ *   结果就是：第一次进网格后，切走再切回来也不再刷新，
+ *   网格「永久消失」——其实是预览窗一直停在切换前那次渲染的状态。
+ *
+ * 做法：所有会替换当前工作流的入口，统一调用这个函数。
+ *   它只做「重新判定 + 重绘」，开销很小（只在工作流变化时调一次）。
+ * ============================================================ */
+function syncPreviewAfterWorkflowChange() {
+    try {
+        /* 不再用「对象为空就跳过」的判断 ——
+           对象短暂为空时也应该刷新（此时判定为单图模式），
+           否则会出现「网格该消失却残留」或反过来的错位。
+           getCurrentWorkflowObj() 内部已带兜底取值。 */
+        if (typeof refreshGalleryPreview === 'function') refreshGalleryPreview();
+    } catch (e) {
+        console.warn('[preview] 工作流切换后刷新预览失败:', e);
+    }
+}
+window.syncPreviewAfterWorkflowChange = syncPreviewAfterWorkflowChange;
+
+/* ============================================================
+ *  兜底：监听工作流列表的整体变化
+ * ------------------------------------------------------------
+ * _currentWorkflowObj 有 11 个赋值点，逐个打补丁总会漏
+ * （历史上已经漏过一次，表现为「网格忽然消失」）。
+ * 这里再挂一道最外层的保险：
+ *   · 页面恢复可见（切标签页回来）
+ *   · 窗口获得焦点
+ *   · 窗口尺寸变化（拖拽分栏时常伴随）
+ * 这些时机重新判定一次预览形态，代价极小（只在变化时重绘）。
+ * ============================================================ */
+(function bindPreviewResyncFallbacks() {
+    let lastSig = '';
+    function sig() {
+        const wf = getCurrentWorkflowObj();
+        if (!wf) return 'none';
+        /* 用「工作流 id + 图输入数」做指纹，比整个 JSON 便宜 */
+        return (window.currentWorkflowId || '') + ':' + countWorkflowImageInputs();
+    }
+    function resyncIfChanged() {
+        const s = sig();
+        if (s === lastSig) return;
+        lastSig = s;
+        syncPreviewAfterWorkflowChange();
+    }
+    window.__resyncPreviewNow = resyncIfChanged;
+
+    document.addEventListener('visibilitychange', function () {
+        if (!document.hidden) resyncIfChanged();
+    });
+    window.addEventListener('focus', resyncIfChanged);
+    /* 延迟到布局稳定后再判一次，覆盖首屏加载的情况 */
+    setTimeout(resyncIfChanged, 800);
+    setTimeout(resyncIfChanged, 2500);
+})();
+
+/* ============================================================
+ *  把图库中的一张图分配到指定参考图槽位
+ * ------------------------------------------------------------
+ * 拖拽入框和右键菜单「设为第 N 参考图」都调用它，
+ * 保证两条路径的语义完全一致。
+ *
+ *   槽位 1：主参考图 —— 等同于「在图库里点选这张图」，
+ *           所以要把预览项切过去，网格第 1 格才会显示它。
+ *   槽位 2..N：写 item.slot，图库缩略图据此画红色遮罩 + 数字徽标。
+ *
+ * 一个编号只能有一张图，先清掉占用该编号的旧图。
+ * ============================================================ */
+function assignRefSlot(item, slotNo) {
+    if (!item) return;
+    const n = parseInt(slotNo, 10);
+    if (!isFinite(n) || n < 1 || n > MAX_REF_SLOTS) return;
+
+    /* 视频不能当参考图 */
+    if (window.VideoMode && window.VideoMode.isVideoItem(item)) {
+        appendSystemMsg('⚠️ 视频不能设置为参考图，请选择图片');
+        return;
+    }
+
+    if (n === 1) {
+        /* 主参考图 = 当前点选的图：改预览项即可，
+           槽位 1 的取值逻辑就是「预览窗当前选中图」。 */
+        const idx = imageLibrary.indexOf(item);
+        if (idx >= 0) {
+            galleryPreviewIndex = idx;
+            if (typeof selectImage === 'function') selectImage(idx);
+        }
+        appendSystemMsg('📌 已设置 "' + item.name + '" 为主参考图（对应 image_1）');
+        renderGallery();
+        refreshGalleryPreview();
+        return;
+    }
+
+    /* ★ 同一编号只能有一张图：先清掉其它图对该编号的占用。
+       但【同一张图】可以同时占多个编号 —— 不清它自己的其它槽位。 */
+    imageLibrary.forEach(img => {
+        if (!img || img === item) return;
+        const cur = getItemSlots(img);
+        if (cur.includes(n)) setItemSlots(img, cur.filter(x => x !== n));
+    });
+    setItemSlots(item, [...getItemSlots(item), n]);
+
+    const all = getItemSlots(item);
+    appendSystemMsg('📌 已设置 "' + item.name + '" 为第 ' + n
+        + ' 参考图（红色标记 · 对应 image_' + n + '）'
+        + (all.length > 1 ? '｜当前该图占用：第 ' + all.join('、') + ' 参考图' : ''));
+
+    /* renderGallery 会按 item.slots 画出红色遮罩与数字徽标 */
+    renderGallery();
+    refreshGalleryPreview();
+}
+window.assignRefSlot = assignRefSlot;
+
+/** 收集各槽位的实际图片条目：{ 1: item, 2: item, ... } */
+function collectRefSlotItems(slotCount) {
+    const map = {};
+    /* 槽位 1 = 主参考图 = 当前预览项 */
+    if (galleryPreviewIndex >= 0 && imageLibrary[galleryPreviewIndex]) {
+        map[1] = imageLibrary[galleryPreviewIndex];
+    }
+    /* 槽位 2..N = 图库里占用了该槽位的图 */
+    for (let n = 2; n <= slotCount; n++) {
+        const it = findItemBySlot(n);
+        if (it) map[n] = it;
+    }
+    return map;
+}
+
+/** 已设置但超出工作流所需数量的参考图（用于顶部提示） */
+function countExtraRefSlots(slotCount) {
+    let extra = 0;
+    for (const it of imageLibrary) {
+        const arr = getItemSlots(it);
+        arr.forEach((n) => { if (n > slotCount) extra++; });
+    }
+    return extra;
+}
+
+/** 渲染多参考图网格 */
+/* ============================================================
+ *  按可用空间计算参考图网格的列数与格子边长
+ * ------------------------------------------------------------
+ * 目标：行列都自适应，格子尽量大、整体尽量铺满预览区。
+ *   允许最后一行/列不满（例如 7 个槽位排成 3×3，右下角留空），
+ *   这是合理的，不必为了凑整而把格子缩小。
+ *
+ * 算法：遍历所有可能的列数 c（1..n），对每种排布算格子边长：
+ *     r    = ceil(n / c)                    共几行
+ *     列宽 = (availW - gap*(c-1)) / c
+ *     行高 = (availH - gap*(r-1)) / r
+ *     边长 = min(列宽, 行高)                 正方形取较小者
+ *   然后按「边长最大」选优；边长相同则选「面积利用率更高」的，
+ *   避免出现格子一样大但整体明显不铺满的排布。
+ *
+ * 这样：
+ *   · 宽扁的预览区 → 自动多列少行；
+ *   · 高瘦的预览区 → 自动少列多行；
+ *   · 拖拽改尺寸时重新计算，格子平滑跟随缩放。
+ * ============================================================ */
+function computeRefGridLayout(availW, availH, n, gap, minSize) {
+    if (n <= 0 || availW <= 0 || availH <= 0) return { cols: 1, size: minSize || 88 };
+    gap = gap === undefined ? 8 : gap;
+    minSize = minSize || 88;
+
+    /* ★ 列数搜索范围从 1 开始，不能从「最少能放几列」开始
+       ------------------------------------------------------------
+       之前写成 minC = floor((availW+gap)/(minSize+gap))，
+       在 690px 宽的容器里得到 7 —— 于是只尝试 7 列以上，
+       「2 列×2 行」「3 列×1 行」这些更铺满的排布根本没被评估到，
+       结果 3 个格子被排成 7 列里的一行，挤在顶上。
+
+       正确做法：从 1 列开始把所有排布都算一遍，
+       靠「覆盖度」和「边长下限」两个判据挑出最合适的。 */
+    let best = null;
+    for (let c = 1; c <= n; c++) {
+        const r = Math.ceil(n / c);
+        const w = (availW - gap * (c - 1)) / c;
+        const h = (availH - gap * (r - 1)) / r;
+        const size = Math.min(w, h);
+        if (size < minSize) continue;
+
+        /* 覆盖度：这组排布实际占用的外框面积 / 可用面积
+           ------------------------------------------------------------
+           用外框而不是格子面积：
+           690x840 放 3 个格子时，
+             · 3 列×1 行：边长 225，外框 690x225 = 155250（覆盖 27%）
+             · 2 列×2 行：边长 246，外框 492x492 = 242064（覆盖 41%）
+           虽然格子面积 3×225² > 3×246²，但前者的外框几乎只占一条，
+           视觉上就是「挤在顶上、下面一大片空」。按外框算才能选对。 */
+        const outerW = Math.min(availW, c * size + (c - 1) * gap);
+        const outerH = Math.min(availH, r * size + (r - 1) * gap);
+        const fill = (outerW * outerH) / (availW * availH);
+
+        const cand = { cols: c, rows: r, size: size, fill: fill };
+        if (!best) { best = cand; continue; }
+        /* 先比覆盖度，覆盖度接近（3% 以内）时优先更大的格子 */
+        if (cand.fill > best.fill + 0.03) best = cand;
+        else if (Math.abs(cand.fill - best.fill) <= 0.03 && cand.size > best.size) best = cand;
+    }
+
+    /* 容器太小，一个都放不下 minSize → 退化为单列可容纳的尺寸 */
+    if (!best) {
+        const c = 1;
+        const r = n;
+        const w = availW;
+        const h = (availH - gap * (r - 1)) / r;
+        best = { cols: c, rows: r, size: Math.max(24, Math.min(w, h)), fill: 0 };
+    }
+    return best;
+}
+window.computeRefGridLayout = computeRefGridLayout;
+
+/** 按当前容器尺寸重排网格（拖拽布局时会频繁调用，故做节流） */
+function layoutRefGrid() {
+    const area = document.getElementById('galleryPreviewArea');
+    const grid = document.getElementById('galleryRefGrid');
+    if (!area || !grid) return;
+    const n = grid.children.length;
+    if (n === 0) return;
+
+    /* 用 clientWidth/Height 取内容区（已扣掉 padding 与滚动条） */
+    const availW = area.clientWidth - 8;    /* padding 4px*2 */
+    const availH = area.clientHeight - 8;
+    const { cols, size } = computeRefGridLayout(availW, availH, n, 8, 88);
+
+    grid.style.gridTemplateColumns = 'repeat(' + cols + ', ' + size + 'px)';
+    grid.style.gridAutoRows = size + 'px';
+
+    /* ★ 编号方块尺寸 = 格子边长 / 10，下限 20px
+       ------------------------------------------------------------
+       写在网格容器上让所有格子共用同一个变量，
+       避免每格都内联一段样式。
+       用 Math.round 保证像素取整，避免小尺寸下出现半像素模糊。 */
+    const numSize = Math.max(20, Math.round(size / 10));
+    grid.style.setProperty('--ref-num-size', numSize + 'px');
+
+    /* 方块尺寸很小时，角上的 4px 边距也按比例收敛一点，
+       否则小格子里方块会显得贴边过挤 */
+    const inset = size < 120 ? 3 : 4;
+    grid.style.setProperty('--ref-num-inset', inset + 'px');
+
+    for (const cell of grid.children) {
+        cell.style.width = size + 'px';
+        cell.style.height = size + 'px';
+    }
+}
+window.layoutRefGrid = layoutRefGrid;
+
+/* ============================================================
+ *  ★ 全局拖放防护
+ * ------------------------------------------------------------
+ * 浏览器默认行为：把文件拖到页面任何「没有拦截 dragover」的地方，
+ * 松手就会【用新标签页打开那个文件】。
+ *
+ * 症状：刷新后第一次往参考图框拖，图片在格子里没出现，
+ *      反而新开了一个网页显示图片 —— 说明那一次 drop 没被我们的
+ *      处理逻辑接住（格子还没渲染完 / 落点恰好在缝隙上），
+ *      于是落回了浏览器默认行为。
+ *
+ * 处理：在 window 上挂捕获阶段的 dragover/drop，
+ *   只要拖的是文件（types 含 "Files"）就一律 preventDefault，
+ *   阻止浏览器的默认「打开文件」。
+ *   具体的业务处理（导入到图库 / 填入参考位）仍由各区域的监听器负责。
+ * ============================================================ */
+(function installGlobalDragGuard() {
+    const isFileDrag = function (e) {
+        try {
+            const t = e.dataTransfer && e.dataTransfer.types;
+            return !!(t && Array.prototype.indexOf.call(t, 'Files') >= 0);
+        } catch (err) { return false; }
+    };
+
+    /* ★ 拖拽期间禁用网格重建
+       ------------------------------------------------------------
+       「概率性打开新标签页」的根因是竞态：
+       拖拽过程中如果 refreshGalleryPreview() 被调用（切换选中、
+       工作流对象更新等），renderRefGrid 会执行 grid.innerHTML=''，
+       把当前格子的 DOM 全部重建。
+       此时鼠标下的那个元素已经不存在了，随后的 drop 落到新元素或
+       直接落空 → 浏览器执行默认的「打开文件」。
+       这里用一个简单的时间窗把重建压住，拖拽结束再恢复。 */
+    window._refGridRebuilding = false;
+
+    window.addEventListener('dragenter', function (e) {
+        if (!isFileDrag(e)) return;
+        window._refGridRebuilding = true;
+    }, true);
+
+    /* dragleave 在离开窗口时才真正结束（子元素间移动也会触发），
+       所以用 dragend / drop / 超时三重兜底来解锁 */
+    const unlock = function () { window._refGridRebuilding = false; };
+    window.addEventListener('dragend', unlock, true);
+    window.addEventListener('drop', function () { setTimeout(unlock, 300); }, true);
+    /* 拖到窗口外松手时 dragend 可能不来，用超时兜底解锁，
+       避免锁永久卡住导致图库再也不刷新 */
+    let _lockTimer = null;
+    window.addEventListener('dragstart', function () {
+        if (_lockTimer) clearTimeout(_lockTimer);
+        _lockTimer = setTimeout(unlock, 15000);
+    }, true);
+
+    window.addEventListener('dragover', function (e) {
+        if (!isFileDrag(e)) return;
+        /* 不 stopPropagation：让区域自己的 dragover 仍能跑（它要设 dropEffect） */
+        e.preventDefault();
+    }, true);
+
+    window.addEventListener('drop', function (e) {
+        if (!isFileDrag(e)) return;
+        /* 阻止浏览器打开文件。同样不 stopPropagation，
+           让已经处理该落点的监听器（参考图格子、图库区等）正常工作。 */
+        e.preventDefault();
+    }, true);
+})();
+
+
+/** 拖拽内容里是否可能含图片（用于给格子显示「可放置」光标）
+ *
+ * ★ 关键：dragover 阶段【读不到 files】
+ *   ------------------------------------------------------------
+ *   浏览器的安全限制：拖拽过程中 dataTransfer.files 始终为空，
+ *   只有真正 drop 的那一刻才能读到文件。
+ *   所以这里【只能看 types】：
+ *     · "Files"                  → 来自资源管理器的文件
+ *     · "text/x-bluebox-index"   → 图库内部拖拽
+ *   之前这里读了 dt.files.length，dragover 时恒为 0 →
+ *   把 dropEffect 设成 'none' → 浏览器认定「不可放置」→
+ *   drop 事件根本不触发。这是自己把自己拦死了。
+ */
+function hasImageInDrag(e) {
+    try {
+        const dt = e.dataTransfer;
+        if (!dt) return false;
+        const types = dt.types ? Array.prototype.slice.call(dt.types) : [];
+        if (types.indexOf('Files') >= 0) return true;                  // 外部文件
+        if (types.indexOf('text/x-bluebox-index') >= 0) return true;   // 图库内部拖拽
+        if (types.indexOf('text/plain') >= 0) return true;             // 兜底
+    } catch (err) { }
+    return false;
+}
+
+
+function renderRefGrid(area, slotCount) {
+    /* ★ 拖拽进行中：跳过重建
+       ------------------------------------------------------------
+       重建会执行 grid.innerHTML=''，把当前格子 DOM 全部销毁。
+       如果这一步发生在拖拽途中，鼠标下的元素就没了，
+       随后的 drop 落空 → 浏览器执行默认的「打开文件」。
+       这正是「概率性打开新标签页」的来源。
+       拖拽结束后（dragend/drop）会自动恢复重建，
+       期间的状态变化会在下一次刷新时补上。 */
+    if (window._refGridRebuilding) {
+        console.log('[参考图网格] 拖拽中，跳过本次重建');
+        return;
+    }
+    /* 网格模式：隐藏原来的单图元素，但保留 DOM 供切换回来 */
+    const single = ['galleryPreviewImg', 'galleryPreviewVideo', 'galleryPreviewPlaceholder'];
+    single.forEach((id) => {
+        const el = document.getElementById(id);
+        if (el) el.style.display = 'none';
+    });
+    /* 单图模式的视频要暂停，避免后台还在解码 */
+    const vid0 = document.getElementById('galleryPreviewVideo');
+    if (vid0) { try { vid0.pause(); } catch (e) { } }
+
+    area.classList.add('multi-ref');
+
+    let grid = document.getElementById('galleryRefGrid');
+    if (!grid) {
+        grid = document.createElement('div');
+        grid.id = 'galleryRefGrid';
+        grid.className = 'gallery-ref-grid';
+        area.appendChild(grid);
+    }
+    grid.innerHTML = '';
+
+    /* ============================================================
+     *  ★ 网格容器上的拖放委托（捕获阶段）
+     * ------------------------------------------------------------
+     * 问题：格子里铺满的 <img>/<video> 是最上层元素，
+     *   拖放时事件先落在它们身上。而给「每个格子」绑的
+     *   dragover/drop 在部分情况下收不到 —— 表现为
+     *   「格子高亮了但松手没反应」，控制台连 drop 日志都没有。
+     *
+     * 解法：把拖放处理提到网格容器上，用捕获阶段拦截，
+     *   再用 closest('.gallery-ref-cell') 找出落点格子。
+     *   这样无论事件先命中格子还是格子里面的图片，都能正确处理。
+     *
+     * 用 _dragBound 标记避免每次重绘网格都重复绑定。
+     * ============================================================ */
+    if (!grid._dragBound) {
+        grid._dragBound = true;
+
+        grid.addEventListener('dragover', function (e) {
+            const cell = e.target.closest && e.target.closest('.gallery-ref-cell');
+            if (!cell) return;
+            e.preventDefault();
+            e.stopPropagation();
+            try { e.dataTransfer.dropEffect = hasImageInDrag(e) ? 'copy' : 'none'; } catch (err) { }
+            cell.classList.add('drop-target');
+        }, true);
+
+        grid.addEventListener('dragleave', function (e) {
+            const cell = e.target.closest && e.target.closest('.gallery-ref-cell');
+            if (cell) cell.classList.remove('drop-target');
+        }, true);
+
+        grid.addEventListener('drop', function (e) {
+            const cell = e.target.closest && e.target.closest('.gallery-ref-cell');
+            if (!cell) return;
+            e.preventDefault();
+            e.stopPropagation();
+            cell.classList.remove('drop-target');
+
+            /* ★ 先解除「拖拽中」锁
+               ------------------------------------------------------------
+               锁的作用是防止拖拽途中重建 DOM（那会让 drop 目标消失）。
+               现在 drop 已经发生，目标已经确定，锁的使命结束了。
+               如果不在这里解锁，后面的 assignRefSlot → refreshGalleryPreview
+               会继续被跳过，于是出现「图进了图库、格子却不显示」。
+               这里立刻解锁，让赋值后的重绘正常执行。 */
+            window._refGridRebuilding = false;
+
+            const slotNo = parseInt(cell.dataset.slot, 10);
+            if (!isFinite(slotNo)) return;
+
+            /* ★ 先判断是不是【图库内部拖拽】
+               ------------------------------------------------------------
+               坑：图库缩略图自身是 draggable 元素，
+               Chrome 在拖拽这种元素时会【自动往 dataTransfer.files 里填东西】，
+               所以「files 非空」并不能说明它来自资源管理器。
+               原来先看 files，结果图库内部拖拽被当成外部文件走了导入分支，
+               每次拖进格子都会往图库新增一张缩略图。
+
+               正确顺序：先看内部标记（text/x-bluebox-index），
+               有它就是内部拖拽，直接走赋值分支，不再看 files。 */
+            let idx = -1;
+            try {
+                idx = parseInt(e.dataTransfer.getData('text/x-bluebox-index'), 10);
+            } catch (err) { }
+            if (!isFinite(idx) || idx < 0) {
+                try { idx = parseInt(e.dataTransfer.getData('text/plain'), 10); } catch (err) { }
+            }
+
+            const dtFiles = (e.dataTransfer && e.dataTransfer.files) ? Array.from(e.dataTransfer.files) : [];
+            console.log('[网格 drop] slot=' + slotNo + ' idx=' + idx + ' files=' + dtFiles.length);
+
+            /* 内部拖拽：库内有这个索引 → 直接设为该槽位 */
+            const internal = (isFinite(idx) && idx >= 0 && imageLibrary[idx]);
+            if (internal) {
+                if (window.VideoMode && window.VideoMode.isVideoItem(imageLibrary[idx])) {
+                    appendSystemMsg('⚠️ 视频不能设置为参考图，请选择图片');
+                    return;
+                }
+                if (typeof assignRefSlot === 'function') assignRefSlot(imageLibrary[idx], slotNo);
+                return;
+            }
+
+            if (dtFiles.length > 0) {
+                const f = dtFiles[0];
+                const isVid = (f.type && f.type.startsWith('video/'))
+                    || /\.(mp4|webm|mkv|mov|m4v|avi)$/i.test(f.name || '');
+                if (isVid) {
+                    appendSystemMsg('⚠️ 视频不能设置为参考图，请拖入图片');
+                    return;
+                }
+                const isImg = (f.type && f.type.startsWith('image/'))
+                    || /\.(png|jpe?g|webp|gif|bmp|avif)$/i.test(f.name || '');
+                if (!isImg) {
+                    appendSystemMsg('⚠️ 只支持拖入图片文件');
+                    return;
+                }
+
+                (async function () {
+                    try {
+                        const before = imageLibrary.length;
+                        await importFilesToLibrary([f], { selectAfter: false });
+                        if (imageLibrary.length <= before) {
+                            appendSystemMsg('⚠️ 图片导入失败');
+                            return;
+                        }
+                        const newItem = imageLibrary[imageLibrary.length - 1];
+                        if (slotNo === 1) {
+                            const i2 = imageLibrary.indexOf(newItem);
+                            galleryPreviewIndex = i2;
+                            if (typeof selectImage === 'function') selectImage(i2);
+                            renderGallery();
+                            refreshGalleryPreview();
+                            appendSystemMsg('📌 已导入并设为主参考图：' + (newItem.name || ''));
+                        } else {
+                            if (typeof assignRefSlot === 'function') assignRefSlot(newItem, slotNo);
+                            appendSystemMsg('📌 已导入并设为第 ' + slotNo + ' 参考图：' + (newItem.name || ''));
+                        }
+                    } catch (err) {
+                        console.error('[网格 drop] 导入失败:', err);
+                        appendSystemMsg('❌ 拖入失败：' + err.message);
+                    }
+                })();
+                return;
+            }
+        }, true);
+    }
+
+    const items = collectRefSlotItems(slotCount);
+
+    for (let n = 1; n <= slotCount; n++) {
+        const cell = document.createElement('div');
+        cell.className = 'gallery-ref-cell';
+        cell.dataset.slot = String(n);
+
+        /* ★ 接收从图库拖来的缩略图
+           ------------------------------------------------------------
+           每个格子都接受拖放，松手后把该图设为本格对应的参考图。
+           与右键菜单「设为第 N 参考图」走同一套数据模型：
+             · 先清掉占用同一编号的旧图（一个编号只能有一张）
+             · 再给新图写上 slot = N
+           所以两条路径结果完全一致，图库里的红色遮罩 + 数字徽标
+           也会自动出现（renderGallery 根据 item.slot 绘制）。 */
+        /* ★ 拖放处理已统一提到网格容器上（见 renderRefGrid 开头的委托绑定）
+           ------------------------------------------------------------
+           原来每个格子各绑一套 dragover/drop，但格子里铺满的 <img>/<video>
+           是最上层元素，事件先命中它们，格子的监听在部分情况下收不到 ——
+           表现就是「格子高亮了、松手没反应」。
+           现在由容器在捕获阶段统一处理，这里不再重复绑定。 */
+
+        const media = items[n];
+        if (media) {
+            const isVideo = !!(window.VideoMode && window.VideoMode.isVideoItem(media));
+            if (isVideo) {
+                /* 视频槽位：播放动画，让用户能确认「这一路是哪个视频」。
+                   静音 + 循环，避免多个视频同时出声。 */
+                const v = document.createElement('video');
+                v.src = media.preview || media.original;
+                v.muted = true;
+                v.defaultMuted = true;
+                /* ★ 参考图槽位【不再自动循环播放】
+                   ------------------------------------------------------------
+                   原来这里是 autoplay + loop + play()：每个视频槽位都在循环解码。
+                   工作流若有多个图输入、其中几个是视频，
+                   就会有多个 1024×1536 的高清视频同时解码，
+                   把解码器资源占满 —— 主预览窗跟着一起卡。
+                   这里改成只显示首帧（preload=metadata + 不播），
+                   既保留了「这一路是哪个视频」的辨识度，
+                   又不会和主预览窗抢资源。
+                   需要看动态效果时，点该槽位打开大图弹窗即可。 */
+                v.preload = 'metadata';
+                v.playsInline = true;
+                v.setAttribute('playsinline', '');
+                v.draggable = false;
+                v.className = 'gallery-ref-media';
+                /* 显式停在第一帧：加载出元数据后 seek 到 0，画面即为首帧 */
+                v.addEventListener('loadedmetadata', function () {
+                    try { v.currentTime = 0.001; } catch (e) { }
+                }, { once: true });
+                cell.appendChild(v);
+            } else {
+                const im = document.createElement('img');
+                im.src = media.thumbnail || media.preview || media.original;
+                im.alt = media.name || ('参考图 ' + n);
+                im.draggable = false;
+                im.className = 'gallery-ref-media';
+                cell.appendChild(im);
+            }
+            cell.title = (media.name || '') + '（第 ' + n + ' 参考图，点击看大图）';
+            cell.classList.add('has-media');
+
+            /* ★ 视频槽位加胶片齿带
+               现在视频不再自动播放（避免抢解码器），
+               必须靠这个标记和图库缩略图保持一致的辨识度。 */
+            if (isVideo) {
+                const badge = document.createElement('div');
+                badge.className = 'gallery-video-badge';
+                cell.appendChild(badge);
+            }
+            /* 点小图 → 打开大图弹窗 */
+            cell.addEventListener('click', (e) => {
+                e.stopPropagation();
+                if (typeof showZoomWindow === 'function') {
+                    showZoomWindow(media.original, media);
+                }
+            });
+
+            /* ★ 右击 → 打开与图库缩略图相同的右键菜单
+               ------------------------------------------------------------
+               菜单本身按「库内索引」工作（contextMenuTargetIndex），
+               所以这里只要把这张图在 imageLibrary 里的索引传进去即可，
+               所有菜单项（设为第N参考图 / 取消标记 / 删除等）都能直接复用，
+               不需要为参考图框单独写一套菜单。 */
+            cell.addEventListener('contextmenu', (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                const idx = imageLibrary.indexOf(media);
+                if (idx < 0) return;
+                if (typeof showContextMenu === 'function') {
+                    showContextMenu(e, idx);
+                }
+            });
+        } else {
+            /* 空槽位：虚线框，明确表示「这里还没设」
+               槽位 1 空 = 没选主图；槽位 2+ 空 = 没设参考图 */
+            cell.classList.add('is-empty');
+            cell.title = (n === 1)
+                ? '主参考图（点击选择图片）'
+                : ('第 ' + n + ' 参考图（点击选择图片）');
+
+            /* ★ 点击空框 → 打开文件选择 → 导入图库并填入本槽位
+               ------------------------------------------------------------
+               之前空框只是个静态提示，用户必须去图库右键设置。
+               现在点一下就能直接选图，少走一步。
+
+               注意：只允许选图片。参考图最终喂给 ComfyUI 的图像输入节点，
+               视频没有意义，所以 accept 限定为 image/*。 */
+            cell.addEventListener('click', function (e) {
+                e.stopPropagation();
+                pickImageForSlot(n);
+            });
+        }
+
+        /* 右下角数字标记（框 1 用更大的主标识样式） */
+        const badge = document.createElement('span');
+        badge.className = (n === 1) ? 'gallery-ref-num is-main-num' : 'gallery-ref-num';
+        badge.textContent = String(n);
+        cell.appendChild(badge);
+
+        grid.appendChild(cell);
+    }
+
+    /* 顶部提示：有超出工作流所需的参考图 */
+    let hint = document.getElementById('galleryRefExtraHint');
+    const extra = countExtraRefSlots(slotCount);
+    if (extra > 0) {
+        if (!hint) {
+            hint = document.createElement('div');
+            hint.id = 'galleryRefExtraHint';
+            hint.className = 'gallery-ref-extra-hint';
+            area.appendChild(hint);
+        }
+        hint.style.display = '';
+        hint.textContent = '⚠ 当前工作流只需 ' + slotCount + ' 张图，'
+            + '另有 ' + extra + ' 张已设的参考图不会生效';
+    } else if (hint) {
+        hint.style.display = 'none';
+    }
+
+    /* 按钮仍只针对主参考图（槽位 1）—— 与 galleryPreviewIndex 的语义一致 */
+    const main = items[1];
+    const canEdit = !!main || (typeof canEditGallerySelection === 'function' && canEditGallerySelection());
+    const editBtn = document.getElementById('galleryPreviewEditBtn');
+    const img2imgBtn = document.getElementById('galleryPreviewImg2ImgBtn');
+    const cmpBtn = document.getElementById('galleryPreviewCompareBtn');
+    const dlBtn = document.getElementById('galleryPreviewDownloadBtn');
+    if (editBtn) editBtn.disabled = !canEdit;
+    if (img2imgBtn) img2imgBtn.disabled = !main;
+    if (cmpBtn) cmpBtn.disabled = !main;
+    if (dlBtn) dlBtn.disabled = !main;
+
+    /* 渲染完立刻按容器实际尺寸算一次，让格子铺满。
+       拖拽改尺寸时由 observeRefGridResize() 里的 ResizeObserver 负责重排。 */
+    requestAnimationFrame(layoutRefGrid);
+    observeRefGridResize();
+}
+
+/* ============================================================
+ *  监听预览区尺寸变化 → 重排网格
+ * ------------------------------------------------------------
+ * 用户拖拽左侧栏宽度、拖拽预览/图库分隔条时，预览区尺寸会变。
+ * 用 ResizeObserver 比监听 window.resize 精确得多（后者在
+ * 拖拽分栏时根本不会触发）。
+ * 节流到下一帧执行，避免拖拽过程中每像素都重排。
+ * ============================================================ */
+let _refGridObserver = null;
+let _refGridRaf = null;
+
+function observeRefGridResize() {
+    const area = document.getElementById('galleryPreviewArea');
+    if (!area) return;
+    if (typeof ResizeObserver !== 'function') {
+        /* 老浏览器兜底：窗口缩放时重排 */
+        if (!window.__refGridFallbackBound) {
+            window.__refGridFallbackBound = true;
+            window.addEventListener('resize', () => layoutRefGrid());
+        }
+        return;
+    }
+    if (_refGridObserver && _refGridObserver._target === area) return;
+
+    if (_refGridObserver) _refGridObserver.disconnect();
+    _refGridObserver = new ResizeObserver(() => {
+        if (_refGridRaf) return;
+        _refGridRaf = requestAnimationFrame(() => {
+            _refGridRaf = null;
+            layoutRefGrid();
+        });
+    });
+    _refGridObserver._target = area;
+    _refGridObserver.observe(area);
+}
+
+
 function refreshGalleryPreview() {
     const img = document.getElementById('galleryPreviewImg');
     const placeholder = document.getElementById('galleryPreviewPlaceholder');
@@ -14989,6 +16796,115 @@ function refreshGalleryPreview() {
     const sizeEl = document.getElementById('galleryPreviewSize');
     if (!img || !placeholder) return;
 
+    /* ★ 空白预览窗：整个容器都可点击导入
+       ------------------------------------------------------------
+       之前只绑在占位文字上，文字之外的区域（上下左右的空白）
+       点不到，体验很割裂。现在绑在整个 .gallery-preview-area 上，
+       只要当前是「空白态」就整块命中。
+
+       用 area._emptyImportBound 标记避免重复绑定；
+       真正的可点击条件在点击时判断（看当前是否为空态），
+       而不是绑定时判断 —— 因为容器的状态会随选中变化。 */
+    const _area = document.getElementById('galleryPreviewArea');
+    if (_area && !_area._emptyImportBound) {
+        _area._emptyImportBound = true;
+        _area.addEventListener('click', function (e) {
+            /* ★ 多参考图模式：整个预览窗容器【完全不响应】
+               ------------------------------------------------------------
+               多框模式下，格子的交互已经完备：
+                 · 有图的格子 → 点击打开大图弹窗
+                 · 空框 → 点击打开文件选择器并填入该槽位
+               容器再不区分地响应点击，就会和格子抢事件，
+               出现「点空地也弹选择框」这种干扰。
+               所以这里直接返回，把一切交给格子。 */
+            if (_area.classList.contains('multi-ref')) return;
+
+            /* 单图模式：只在空白态响应 */
+            if (!_area.classList.contains('is-empty-state')) return;
+            /* 点在上层浮层（标题、缩放按钮等）时不拦 */
+            if (e.target.closest && e.target.closest('.gallery-preview-title')) return;
+            e.stopPropagation();
+            const fi = document.getElementById('fileInput');
+            if (fi) fi.click();
+        });
+
+        /* ★ 空白态也接受从外部拖入文件
+           ------------------------------------------------------------
+           既然空白区能点击导入，拖拽也应该能落在这里 ——
+           否则用户把文件拖到预览窗上会看到「禁止」光标，
+           得再挪到右边的图库区才能松手，体验割裂。
+
+           只在空白态接受（有内容时拖进来语义不明确，不处理）。
+           拖拽期间给边框高亮，明确表示「可以松手」。 */
+        _area.addEventListener('dragover', function (e) {
+            /* 多参考图模式：容器不接受拖入（拖入只对格子有效） */
+            if (_area.classList.contains('multi-ref')) return;
+            if (!_area.classList.contains('is-empty-state')) return;
+            e.preventDefault();
+            e.stopPropagation();
+            try { e.dataTransfer.dropEffect = 'copy'; } catch (err) { }
+            _area.style.outline = '2px dashed var(--accent-color)';
+            _area.style.outlineOffset = '-4px';
+        });
+        _area.addEventListener('dragleave', function (e) {
+            if (_area.classList.contains('multi-ref')) return;
+            /* 只有真正离开容器才清掉高亮（子元素间移动也会触发 dragleave） */
+            if (e.target !== _area) return;
+            _area.style.outline = '';
+            _area.style.outlineOffset = '';
+        });
+        _area.addEventListener('drop', async function (e) {
+            if (_area.classList.contains('multi-ref')) return;
+            if (!_area.classList.contains('is-empty-state')) return;
+            e.preventDefault();
+            e.stopPropagation();
+            _area.style.outline = '';
+            _area.style.outlineOffset = '';
+
+            const files = Array.from((e.dataTransfer && e.dataTransfer.files) || []).filter(f => {
+                if (!f) return false;
+                if (f.type && f.type.startsWith('image/')) return true;
+                if (f.type && f.type.startsWith('video/')) return true;
+                return /\.(png|jpe?g|webp|gif|bmp|avif|mp4|webm|mkv|mov|m4v|avi)$/i.test(f.name || '');
+            });
+            if (!files.length) {
+                if (e.dataTransfer && e.dataTransfer.files.length > 0) {
+                    appendSystemMsg('⚠️ 只支持拖入图片或视频文件');
+                }
+                return;
+            }
+            try {
+                await importFilesToLibrary(files);
+            } catch (err) {
+                appendSystemMsg('❌ 拖入文件失败: ' + err.message);
+            }
+        });
+    }
+
+    /* ★ 多参考图模式：工作流有 ≥2 个图输入时，用网格替代单图预览。
+       提前 return，下面的单图逻辑完全不执行。 */
+    const _refArea = document.getElementById('galleryPreviewArea');
+    const _refCount = getRefSlotCount();
+    if (_refArea && _refCount >= 2) {
+        /* ★ 进入多框模式时清掉「空白态」标记
+           ------------------------------------------------------------
+           这个标记是单图模式用的。多框模式下如果它还留着，
+           容器上的点击/拖入监听会误以为是「单图空白态」而响应，
+           与格子自身的交互打架。
+           清掉之后，容器的监听器一律不动作，只保留格子的交互。 */
+        _refArea.classList.remove('is-empty-state');
+        renderRefGrid(_refArea, _refCount);
+        return;
+    }
+    /* 回到单图模式：清掉网格相关残留 */
+    if (_refArea) {
+        _refArea.classList.remove('multi-ref');
+        const g = document.getElementById('galleryRefGrid');
+        if (g) g.remove();
+        const h = document.getElementById('galleryRefExtraHint');
+        if (h) h.remove();
+    }
+
     const item = (galleryPreviewIndex >= 0 && imageLibrary[galleryPreviewIndex])
         ? imageLibrary[galleryPreviewIndex]
         : null;
@@ -14996,7 +16912,24 @@ function refreshGalleryPreview() {
         if (!item) {
         /* 视频元素也要一起隐藏，避免切换后残留在预览区 */
         const _gv0 = document.getElementById('galleryPreviewVideo');
-        if (_gv0) { try { _gv0.pause(); } catch (e) {} _gv0.style.display = 'none'; _gv0.removeAttribute('src'); try { _gv0.load(); } catch (e) {} }
+        /* 标记为空态：整个预览区可点击导入（见 refreshGalleryPreview 开头的绑定） */
+        const _emptyArea = document.getElementById('galleryPreviewArea');
+        if (_emptyArea) _emptyArea.classList.add('is-empty-state');
+        if (_gv0) {
+            try { _gv0.pause(); } catch (e) {}
+            /* ★ 移除播放按钮
+               ------------------------------------------------------------
+               按钮是挂在预览区容器上的独立元素，
+               隐藏 <video> 不会连带隐藏它 —— 所以曾经播放过视频后，
+               预览窗变空时那个三角/暂停按钮仍然浮在那里。
+               这里显式移除（detach 会同时清理内部引用）。 */
+            if (typeof detachVideoPlayOverlay === 'function') {
+                detachVideoPlayOverlay(_gv0);
+            }
+            _gv0.style.display = 'none';
+            _gv0.removeAttribute('src');
+            try { _gv0.load(); } catch (e) {}
+        }
         img.style.display = 'none';
         img.removeAttribute('src');
         placeholder.style.display = 'block';
@@ -15026,12 +16959,19 @@ function refreshGalleryPreview() {
     const _hideGvVideo = function () {
         if (!_gvVideo) return;
         try { _gvVideo.pause(); } catch (e) {}
+        /* ★ 隐藏视频时把播放按钮也移除
+           否则切到图片或空白后，那个三角按钮会一直浮在预览窗上。 */
+        if (typeof detachVideoPlayOverlay === 'function') {
+            detachVideoPlayOverlay(_gvVideo);
+        }
         _gvVideo.style.display = 'none';
         _gvVideo.removeAttribute('src');
         try { _gvVideo.load(); } catch (e) {}
     };
 
     if (_gvIsVideo && _gvArea) {
+        /* 有内容了 → 退出空白态，点击不再触发导入 */
+        _gvArea.classList.remove('is-empty-state');
         img.style.display = 'none';
         img.removeAttribute('src');
         placeholder.style.display = 'none';
@@ -15043,8 +16983,18 @@ function refreshGalleryPreview() {
             _gvVideo.muted = true;
             _gvVideo.defaultMuted = true;
             _gvVideo.loop = true;
-            _gvVideo.autoplay = true;
+            /* ★ 不自动播放：默认停在首帧，等用户点播放按钮
+               （多路自动播放会抢解码器，是随机卡顿的根因） */
+            _gvVideo.autoplay = false;
             _gvVideo.playsInline = true;
+            /* ★ preload 必须是 auto
+               ------------------------------------------------------------
+               不写时默认是 'metadata'：浏览器只取视频头信息，
+               正片数据要边播边请求。长视频播到中途，
+               缓冲跟不上就停住 —— 这正是「看不完，卡在中间」的原因。
+               视频编辑器里之所以正常，是因为它用 blob 源且显式设了 auto。
+               这里改成 auto，让浏览器提前缓冲。 */
+            _gvVideo.preload = 'auto';
             _gvVideo.setAttribute('playsinline', '');
             _gvVideo.setAttribute('webkit-playsinline', '');
             _gvVideo.draggable = false;
@@ -15055,18 +17005,42 @@ function refreshGalleryPreview() {
                 if (cur) showZoomWindow(cur.original, cur);
             });
             _gvArea.appendChild(_gvVideo);
+            if (typeof watchVideoStall === 'function') watchVideoStall(_gvVideo);
         }
 
         const _gvSrc = item.original || item.preview;
-        if (_gvVideo.getAttribute('src') !== _gvSrc) {
-            _gvVideo.src = _gvSrc;
-            const _p = _gvVideo.play();
-            if (_p && typeof _p.catch === 'function') _p.catch(function () {});
-        }
+        /* ★ 走 blob 缓存：先把整份视频下载成 blob 再播，
+           与视频编辑器的播放路径一致，避免边播边请求导致的断续卡顿。
+           getPlayableVideoUrl 返回 Promise，失败会自动回退原地址。 */
+        getPlayableVideoUrl(_gvSrc).then(function (playable) {
+            if (!_gvVideo) return;
+            /* 期间用户可能已切到别的图，此时不要覆盖 */
+            const cur = (galleryPreviewIndex >= 0 && imageLibrary[galleryPreviewIndex]) ? imageLibrary[galleryPreviewIndex] : null;
+            const curSrc = cur ? (cur.original || cur.preview) : null;
+            if (curSrc !== _gvSrc) return;
+            if (_gvVideo.getAttribute('src') === playable) return;
+            _gvVideo.src = playable;
+            /* ★ 停在首帧，不自动播放；挂上播放按钮由用户决定
+               （同时挂上后会自动暂停其它所有预览窗的视频） */
+            try { _gvVideo.pause(); } catch (e) { }
+            if (typeof attachVideoPlayOverlay === 'function') {
+                attachVideoPlayOverlay(_gvVideo);
+            }
+            /* 转码完成后自动切到流畅版（保持播放位置） */
+            if (typeof _onProxyReady === 'function') {
+                _onProxyReady(_gvSrc, function (proxyUrl) {
+                    if (_gvVideo && _gvVideo.getAttribute('src') === playable) {
+                        _switchPlayerToProxy(_gvVideo, proxyUrl);
+                    }
+                });
+            }
+        });
         _gvVideo.style.display = 'block';
     } else {
         /* 图片分支：先把可能还在播的视频停掉 */
         _hideGvVideo();
+        /* 有图了 → 退出空白态 */
+        if (_gvArea) _gvArea.classList.remove('is-empty-state');
     img.src = item.preview || item.original;
     img.style.display = 'block';
     }
@@ -16226,15 +18200,695 @@ async function uploadImageToComfyUI(dataUrl){
   }
 }
 
+/* ============================================================
+ *  上传视频到 ComfyUI 的 input 目录
+ * ------------------------------------------------------------
+ * 与 uploadImageToComfyUI 类似，但有两个区别：
+ *   1) 视频体积大，不做 base64 转换，直接用 Blob 上传；
+ *   2) 送到 /upload/image 接口（ComfyUI 的视频上传也走这个端点，
+ *      只是文件带视频扩展名），LoadVideo 的下拉框才能列出它。
+ *
+ * 返回 ComfyUI 侧的文件名（LoadVideo.inputs.file 要填这个）。
+ * ============================================================ */
+async function uploadVideoToComfyUI(item) {  try {
+    /* 优先用图库里保存的 File（IndexedDB），没有就按 URL 取 blob */
+    let blob = null;
+    let name = 'input.mp4';
+
+    if (item && item._videoId && typeof MASK_DB !== 'undefined' && MASK_DB.get) {
+      try { blob = await MASK_DB.get(item._videoId); } catch (e) { }
+    }
+    if (!blob && item && item.original) {
+      const resp = await fetch(item.original);
+      blob = await resp.blob();
+    }
+    if (!blob) {
+      appendSystemMsg('❌ 无法读取视频文件，注入中止');
+      return null;
+    }
+
+    /* 扩展名：优先用原文件名，其次看 blob 类型 */
+    const srcName = (item && (item.filename || item.name)) || '';
+    const m = srcName.match(/\.(mp4|webm|mkv|mov|m4v)$/i);
+    let ext = m ? m[0].toLowerCase() : '';
+    if (!ext) {
+      const t = blob.type || '';
+      if (t.includes('webm')) ext = '.webm';
+      else if (t.includes('quicktime')) ext = '.mov';
+      else ext = '.mp4';
+    }
+
+    /* 用内容哈希做文件名：同一视频重复执行不会反复上传，
+       也避免了「文件名不同但内容相同」产生的冗余文件。 */
+    let base = 'vid';
+    try {
+      const hash = await computeBlobHash(blob);
+      base = 'vid_' + hash;
+    } catch (e) {
+      base = 'vid_' + Date.now();
+    }
+    const filename = base + ext;
+
+    const formData = new FormData();
+    formData.append('image', blob, filename);   // 字段名固定为 image（ComfyUI 的通用上传端点）
+    formData.append('overwrite', 'true');
+    formData.append('type', 'input');
+
+    const res = await fetch(COMFYUI_BASE + '/upload/image', {
+      method: 'POST',
+      body: formData
+    });
+    if (!res.ok) {
+      console.error('视频上传失败:', await res.text());
+      appendSystemMsg('❌ 视频上传失败（HTTP ' + res.status + '）');
+      return null;
+    }
+    const result = await res.json();
+    /* 有些版本会带 subfolder，LoadVideo 的 file 需要「子目录/文件名」 */
+    let uploadedName = result.name || filename;
+    if (result.subfolder) uploadedName = result.subfolder + '/' + uploadedName;
+    appendSystemMsg('📤 视频已上传: ' + uploadedName);
+    return uploadedName;
+  } catch (err) {
+    appendSystemMsg('❌ 上传视频出错：' + err.message);
+    return null;
+  }
+}
+
+
+/* ============================================================
+   视频 blob 缓存
+ * ------------------------------------------------------------
+ * 为什么需要：
+ *   主页预览播放的是 ComfyUI 的 /view HTTP 地址，浏览器边播边请求，
+ *   长视频/高分辨率时缓冲断续，表现为「播到中途卡住」。
+ *   而视频编辑器里同一个视频却很流畅 —— 因为它用的是
+ *   从 IndexedDB 取出的 File 建的 blob URL（数据全在内存里）。
+ *
+ * 做法：把视频先整份 fetch 下来，转成 blob URL 再交给 <video>。
+ *   这样主页和编辑器走同一条播放路径，行为一致。
+ *
+ * 取舍：多占一份文件大小的内存（几十 MB），
+ *   但相比高分辨率视频解码后动辄数 GB 的位图，这点开销可以接受。
+ * ============================================================ */
+const _videoBlobCache = new Map();   // 原始 url -> blob url
+const _videoBlobPending = new Map(); // 原始 url -> Promise（避免并发重复下载）
+const VIDEO_BLOB_CACHE_MAX = 8;
+
+/** 是否需要缓存：blob:/data: 本身就是本地的，无需处理 */
+function _needVideoBlob(src) {
+    if (!src || typeof src !== 'string') return false;
+    if (src.startsWith('blob:') || src.startsWith('data:')) return false;
+    return true;
+}
+
+/**
+ * 取可用于 <video> 的地址：外链视频会被下载成 blob，本地源原样返回。
+ * 失败时回退原地址（宁可慢一点，也不要根本播不了）。
+ */
+async function getPlayableVideoUrl(src) {
+    if (!src || typeof src !== 'string') return src;
+    if (src.startsWith('data:')) return src;
+
+    /* ★ blob: 本地视频也要检查尺寸
+       ------------------------------------------------------------
+       手动导入的视频，item.original 是 URL.createObjectURL(file)
+       生成的 blob: 地址。之前这里对 blob: 直接 return，
+       于是「大视频转码成关键帧加密版」的逻辑被完全跳过 ——
+       表现就是导入的 2304x3072 视频照样卡，控制台也没有任何日志。
+       现在先探测分辨率，过大的仍走转码。 */
+    const isBlob = src.startsWith('blob:');
+
+    if (_videoBlobCache.has(src)) return _videoBlobCache.get(src);
+    if (_videoBlobPending.has(src)) return _videoBlobPending.get(src);
+
+    const task = (async () => {
+        try {
+            /* 超大视频先换成「播放友好版」
+               ------------------------------------------------------------
+               实测问题视频：2304x3072 @ 24fps，23.7 Mbps，
+               关键帧只有 4 个，最长一段 9.5 秒没有关键帧。
+               h264 level=51 也压在硬件解码器支持的上限。
+               结果是三个播放器同时卡在同一处 ——
+               它们读同一份数据，卡在同一个解码瓶颈上。
+               而 GPU 解码不到 20%、CPU 几乎空闲：
+               不是算力不够，是解码器在等稀疏关键帧之间的长区间。
+
+               后端已有 /video-proxy，能把关键帧加密到每 0.5 秒。 */
+            /* ★ 大视频：先用原片立即显示，转码放后台
+               ------------------------------------------------------------
+               之前是「等转码完成再播放」，83MB 视频要等 20~30 秒，
+               期间预览窗一直空白 —— 体验很差。
+               现在改成两步：
+                 1) 立刻拿原片播起来（大多数情况下能正常播，
+                    只是拖进度条或播到长 GOP 区间才会卡）；
+                 2) 后台请求转码，完成后把正在播的元素无缝换成流畅版。
+               用户看到的是「马上就有画面」，不再白屏等待。 */
+            const needProxy = await _shouldUsePlaybackProxy(src);
+            if (needProxy) {
+                /* 后台转码：不 await，避免阻塞播放 */
+                _requestPlaybackProxy(src).catch(function () { });
+            }
+
+            /* blob 源本身就是内存数据，直接可用 */
+            if (isBlob) {
+                _videoBlobCache.set(src, src);
+                return src;
+            }
+
+            const resp = await fetch(src);
+            if (!resp.ok) throw new Error('HTTP ' + resp.status);
+            const blob = await resp.blob();
+            const blobUrl = URL.createObjectURL(blob);
+
+            if (_videoBlobCache.size >= VIDEO_BLOB_CACHE_MAX) {
+                const oldestKey = _videoBlobCache.keys().next().value;
+                const oldUrl = _videoBlobCache.get(oldestKey);
+                try { URL.revokeObjectURL(oldUrl); } catch (e) { }
+                _videoBlobCache.delete(oldestKey);
+            }
+            _videoBlobCache.set(src, blobUrl);
+            return blobUrl;
+        } catch (e) {
+            console.warn('[视频缓存] 处理失败，回退原地址:', e);
+            return src;
+        } finally {
+            _videoBlobPending.delete(src);
+        }
+    })();
+
+    _videoBlobPending.set(src, task);
+    return task;
+}
+
+/* ============================================================
+ *  播放友好版（关键帧加密版）
+ * ------------------------------------------------------------
+ * 判定是否需要转码，以及请求转码。
+ * 已转过的结果按源地址记在 _proxyUrlCache 里，避免重复请求。
+ * ============================================================ */
+const _proxyUrlCache = new Map();    // 原始地址 -> 转码后的可播放地址
+const _proxyPending = new Map();
+
+/* 判定阈值：超过任一条件就走转码 */
+const PROXY_MIN_PIXELS = 1920 * 1080;     // 约 200 万像素（1080p）以上
+const PROXY_MIN_BYTES = 40 * 1024 * 1024; // 40MB 以上
+
+/** 读视频元数据判断是否需要转码（用轻量的 <video> 探测，不下载整份） */
+function _shouldUsePlaybackProxy(src) {
+    if (_proxyUrlCache.has(src)) return Promise.resolve(true);
+    return new Promise(function (resolve) {
+        const v = document.createElement('video');
+        v.preload = 'metadata';
+        v.muted = true;
+        let done = false;
+        const finish = (need) => {
+            if (done) return;
+            done = true;
+            try { v.removeAttribute('src'); v.load(); } catch (e) { }
+            resolve(need);
+        };
+        const timer = setTimeout(() => finish(false), 4000);
+        v.addEventListener('loadedmetadata', function () {
+            clearTimeout(timer);
+            const pixels = (v.videoWidth || 0) * (v.videoHeight || 0);
+            /* 分辨率过高就要转（关键帧稀疏是编码器行为，跟分辨率相关） */
+            finish(pixels >= PROXY_MIN_PIXELS);
+        }, { once: true });
+        v.addEventListener('error', function () { clearTimeout(timer); finish(false); }, { once: true });
+        v.src = src;
+    });
+}
+
+/** 请求后端生成播放友好版；失败返回原地址 */
+async function _requestPlaybackProxy(src) {
+    if (_proxyUrlCache.has(src)) return _proxyUrlCache.get(src);
+    if (_proxyPending.has(src)) return _proxyPending.get(src);
+
+    const task = (async () => {
+        try {
+            /* ★ blob: 源后端拿不到，要先上传
+               ------------------------------------------------------------
+               用后端 /video-upload（原始字节直落盘），
+               而不是 ComfyUI 的 /upload/image ——
+               后者会为上传资源生成预览，大视频上会改动文件内容。
+               实测：83MB 视频经它上传后 MD5 变了，可解码帧从 702 掉到 516。 */
+            let accessUrl = src;
+            if (src.startsWith('blob:') || src.startsWith('data:')) {
+                accessUrl = await _uploadBlobForProxy(src);
+                if (!accessUrl) throw new Error('上传失败，无法转码');
+            }
+
+            const r = await fetch('http://127.0.0.1:8192/video-proxy', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ input: accessUrl })
+            });
+            const d = await r.json();
+            if (!r.ok || !d.ok) throw new Error(d.error || ('HTTP ' + r.status));
+            const url = 'http://127.0.0.1:8192' + d.url;
+            _proxyUrlCache.set(src, url);
+            console.log('[播放优化] 已生成关键帧加密版:', d.url, '耗时', d.elapsed, 's');
+            /* 转码完成后，通知正在播该视频的元素切到流畅版 */
+            _notifyProxyReady(src, url);
+            return url;
+        } catch (e) {
+            console.warn('[播放优化] 转码失败，播放原视频:', e);
+            _proxyUrlCache.set(src, src);
+            return src;
+        } finally {
+            _proxyPending.delete(src);
+        }
+    })();
+
+    _proxyPending.set(src, task);
+    return task;
+}
+
+/* ============================================================
+ *  转码完成后通知播放器切源
+ * ------------------------------------------------------------
+ * 为了避免白屏，大视频先用原片立刻显示，转码在后台跑。
+ * 转码完成后，把正在播放该视频的元素悄悄换成流畅版，
+ * 并保持当前播放位置，用户几乎无感。
+ * ============================================================ */
+const _proxyReadyListeners = new Map();   // 源地址 -> 监听函数集合
+
+function _onProxyReady(src, cb) {
+    if (!_proxyReadyListeners.has(src)) _proxyReadyListeners.set(src, new Set());
+    _proxyReadyListeners.get(src).add(cb);
+}
+
+function _notifyProxyReady(src, proxyUrl) {
+    const set = _proxyReadyListeners.get(src);
+    if (!set) return;
+    set.forEach(function (cb) {
+        try { cb(proxyUrl); } catch (e) { }
+    });
+    _proxyReadyListeners.delete(src);
+}
+
+
+/** 把 blob/data 视频上传到后端（原始字节直传），返回 up_ 开头的 token */
+async function _uploadBlobForProxy(src) {
+    try {
+        const resp = await fetch(src);
+        const blob = await resp.blob();
+
+        /* ★ 走后端 /video-upload 而不是 ComfyUI 的 /upload/image
+           ------------------------------------------------------------
+           实测：83MB 的 2304x3072 视频经 /upload/image 上传后，
+           字节数完全一致（87123358），但完整 MD5 变了
+           （545de43f… → b572a004…），可解码帧数从 702 掉到 516。
+           说明 ComfyUI 的上传流程会改动文件内容
+           （它内部会为上传资源生成预览，可能重写了文件）。
+
+           后端的 /video-upload 是「原始字节直接落盘」，
+           不做任何转码或改写，返回 up_ 开头的 token；
+           /video-proxy 正好支持这个 token，中间不经过网络再下载一次。 */
+        const p = fetch('http://127.0.0.1:8192/video-upload', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/octet-stream',
+                'X-Filename': encodeURIComponent('proxy_src.mp4')
+            },
+            body: blob
+        }).then(async (res) => {
+            if (!res.ok) throw new Error('HTTP ' + res.status);
+            const j = await res.json();
+            if (!j.ok || !j.token) throw new Error('no token');
+            return j.token;       // up_xxxxxxxx
+        });
+
+        const token = await p;
+        console.log('[播放优化] 已上传源文件到后端:', token);
+        return token;
+    } catch (e) {
+        console.warn('[播放优化] 上传失败:', e);
+        return null;
+    }
+}
+
+
+/* ============================================================
+ *  播放器切源：转码完成后无缝换成流畅版
+ * ------------------------------------------------------------
+ * 大视频先用原片显示，后台转码；完成后调用这里替换源。
+ * 关键：保持当前播放位置，避免画面跳回开头。
+ * ============================================================ */
+function _switchPlayerToProxy(v, proxyUrl) {
+    if (!v || !v.isConnected) return;
+    try {
+        const t = v.currentTime || 0;
+        const wasPlaying = !v.paused;
+        v.src = proxyUrl;
+        v.load();
+        v.addEventListener('loadedmetadata', function () {
+            try {
+                v.currentTime = Math.min(t, (v.duration || t) - 0.1);
+            } catch (e) { }
+            if (wasPlaying) {
+                const p = v.play();
+                if (p && p.catch) p.catch(function () { });
+            }
+        }, { once: true });
+        console.log('[播放优化] 已切换到流畅版，位置 ' + t.toFixed(1) + 's');
+    } catch (e) {
+        console.warn('[播放优化] 切源失败:', e);
+    }
+}
+
+/* ============================================================
+ *  视频停滞监控与自动恢复
+ * ------------------------------------------------------------
+ * 现象：currentTime 停住不动，但 paused=false、readyState=4、
+ *       networkState=1、error=null、buffered 已到结尾 ——
+ *       所有指标都正常，时间就是不走。
+ *       这是浏览器内部把该元素的播放推进挂起了
+ *       （常见于音视频时钟同步出问题时）。
+ *
+ * 处理：一旦检测到「声明在播但时间不动」超过阈值，就自动修复：
+ *   1) 先试 seek 到稍前一点再 play（最温和，多数情况够用）
+ *   2) 再试重新 load() + play
+ *   3) 仍不行才放弃，给用户明确提示
+ * ============================================================ */
+const _videoStallWatch = new WeakMap();
+
+function watchVideoStall(v) {
+    if (!v || _videoStallWatch.has(v)) return;
+    const st = { last: -1, since: performance.now(), tries: 0, timer: null, lastDecoded: -1, decodedSince: 0 };
+
+    st.timer = setInterval(function () {
+        if (!v.isConnected || v.paused || v.ended || v.error) {
+            st.last = v.currentTime;
+            st.since = performance.now();
+            st.lastDecoded = -1;
+            st.decodedSince = 0;
+            return;
+        }
+        const now = performance.now();
+        const t = v.currentTime;
+
+        /* ---- 检测 A：currentTime 不前进（播放时钟停摆） ---- */
+        if (Math.abs(t - st.last) <= 0.02 && now - st.since >= 1500) {
+            /* 落入下面的恢复逻辑 */
+        } else {
+            if (Math.abs(t - st.last) > 0.02) {
+                st.last = t;
+                st.since = now;
+            }
+        }
+
+        /* ---- 检测 B：时间在走但解码帧数不增长（画面冻住） ----
+           ------------------------------------------------------------
+           这是之前漏掉的情况：
+             currentTime 正常前进、各项指标都正常，
+             但画面停在某一帧不再更新。
+           用 webkitDecodedFrameCount 判断是否真有新帧被解出。
+           注意：Chromium 里该属性才有；其它浏览器会跳过此检测。 */
+        let decodedStuck = false;
+        if (typeof v.webkitDecodedFrameCount === 'number') {
+            if (v.webkitDecodedFrameCount !== st.lastDecoded) {
+                st.lastDecoded = v.webkitDecodedFrameCount;
+                st.decodedSince = now;
+            } else if (st.decodedSince && now - st.decodedSince >= 2000) {
+                decodedStuck = true;
+                st.decodedSince = now;
+            }
+        }
+
+        const timeStuck = (now - st.since >= 1500);
+        if (!timeStuck && !decodedStuck) return;
+
+        st.since = now;
+        st.last = t;
+        if (st.tries >= 3) {
+            clearInterval(st.timer);
+            console.warn('[视频] 多次尝试恢复失败，已停止监控', { t: t });
+            return;
+        }
+        st.tries++;
+
+        console.warn('[视频] 检测到播放停滞，第 ' + st.tries + ' 次尝试恢复', {
+            currentTime: t,
+            timeStuck: timeStuck,
+            decodedStuck: decodedStuck,
+            decodedFrames: (typeof v.webkitDecodedFrameCount === 'number') ? v.webkitDecodedFrameCount : 'N/A',
+            readyState: v.readyState,
+            networkState: v.networkState
+        });
+
+        try {
+            if (decodedStuck && !timeStuck) {
+                /* 情况 B：时间在走、解码帧不增长 → 合成层冻结。
+                   seek 一下最能强制浏览器重新提交画面到合成器。
+                   往前挪极小的一步（0.05s 左右）用户几乎察觉不到。 */
+                const t2 = Math.min(t + 0.05, (v.duration || t + 0.05) - 0.05);
+                v.currentTime = t2;
+                const p = v.play();
+                if (p && p.catch) p.catch(function () { });
+            } else if (st.tries === 1) {
+                /* 情况 A 第一次：轻微回退再播 */
+                const target = Math.max(0, t - 0.3);
+                v.currentTime = target;
+                const p = v.play();
+                if (p && p.catch) p.catch(function () { });
+            } else {
+                /* 情况 A 多次失败：重新加载 */
+                const keepMuted = v.muted;
+                v.load();
+                v.muted = keepMuted;
+                v.currentTime = t;
+                const p = v.play();
+                if (p && p.catch) p.catch(function () { });
+            }
+        } catch (e) {
+            console.warn('[视频] 恢复动作失败:', e);
+        }
+    }, 500);
+
+    /* 元素销毁时清掉定时器，避免泄漏 */
+    v.addEventListener('emptied', function () {
+        if (st.timer) { clearInterval(st.timer); st.timer = null; }
+        _videoStallWatch.delete(v);
+    }, { once: true });
+
+    _videoStallWatch.set(v, st);
+}
+window.watchVideoStall = watchVideoStall;
+
+/* ============================================================
+ *  视频按需播放（预览窗默认不动 + 互斥播放）
+ * ------------------------------------------------------------
+ * 问题背景：
+ *   三个预览窗（图库预览、中央预览、大图弹窗）原来都是自动播放。
+ *   单看一个视频时，图库预览窗和中央预览窗会同时解码同一段视频，
+ *   打开弹窗后变成三路并存 —— 高分辨率（如 1024x1536）时解码器被抢，
+ *   表现为随机位置卡死，且各项指标（readyState/buffered/error）都正常。
+ *
+ * 现在的策略：
+ *   1) 所有预览窗默认【停在首帧、不播放】，只是显示一个播放按钮；
+ *   2) 用户点播放按钮才真正开始解码；
+ *   3) 同一时刻只允许一路在播 —— 播放某一路时，其它路自动暂停。
+ *
+ * 为什么默认不播：
+ *   视频是用户主动要看才看的内容，预览窗只需要给出「这是哪个视频」
+ *   的信息（首帧就够了）。把解码推迟到用户明确要看时，
+ *   既省资源，也彻底消除多路争抢。
+ * ============================================================ */
+const _videoPlayers = new Set();   // 已登记的可播放视频元素
+
+/** 暂停除 keep 以外的所有视频 */
+function pauseOtherVideos(keep) {
+    _videoPlayers.forEach(function (v) {
+        if (v === keep) return;
+        if (!v) return;
+        try {
+            if (!v.paused) v.pause();
+        } catch (e) { }
+        /* 暂停后把按钮切回「播放」态 */
+        _syncPlayerButton(v);
+    });
+}
+
+/** 让某个视频开始播放（并暂停其它所有视频） */
+function playVideoExclusive(v) {
+    if (!v) return;
+    /* 先暂停其它，再播自己 —— 顺序不能反，
+       否则可能出现「刚播就被别的抢走」。 */
+    pauseOtherVideos(v);
+    try {
+        const p = v.play();
+        if (p && p.catch) p.catch(function () { });
+    } catch (e) { }
+    _syncPlayerButton(v);
+}
+
+/** 切换某个视频的播放/暂停 */
+function toggleVideoPlay(v) {
+    if (!v) return;
+    if (v.paused) playVideoExclusive(v);
+    else {
+        try { v.pause(); } catch (e) { }
+        _syncPlayerButton(v);
+    }
+}
+
+/* ---------- 播放按钮的显示与同步 ---------- */
+
+/** 给视频元素套一个带播放按钮的容器（若尚未套过） */
+/**
+ * 移除视频上的播放按钮。
+ * 切到图片或空态时必须调用，否则按钮会一直浮在那里。
+ */
+function detachVideoPlayOverlay(v) {
+    if (!v) return;
+    if (v._playBtn) {
+        try { v._playBtn.remove(); } catch (e) { }
+        v._playBtn = null;
+    }
+    v._playOverlayAttached = false;
+    _videoPlayers.delete(v);
+}
+window.detachVideoPlayOverlay = detachVideoPlayOverlay;
+
+function attachVideoPlayOverlay(v) {
+    if (!v) return;
+
+    /* 已经挂过：只重置状态，不重复创建按钮
+       ------------------------------------------------------------
+       两个 bug 都出在这里：
+         1) 切换视频源后按钮没重置 —— 上一个是「暂停」图标，
+            新视频明明没播，按钮却还显示暂停符号；
+         2) 原来直接 return，连状态都不刷新。
+       现在统一走这里：确保按钮存在 + 强制同步一次图标。 */
+    if (v._playOverlayAttached && v._playBtn) {
+        v.autoplay = false;
+        try { v.pause(); } catch (e) { }
+        _syncPlayerButton(v);
+        return;
+    }
+
+    v._playOverlayAttached = true;
+    v.autoplay = false;          // 关掉自动播放，改由用户控制
+    try { v.pause(); } catch (e) { }
+
+    /* 按钮绝对定位在视频上层 */
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'video-play-overlay-btn';
+    btn.setAttribute('aria-label', '播放视频');
+    btn.innerHTML =
+        '<svg viewBox="0 0 24 24" width="28" height="28" fill="currentColor">'
+        + '<path d="M8 5.14v13.72a1 1 0 0 0 1.5.86l11-6.86a1 1 0 0 0 0-1.72l-11-6.86A1 1 0 0 0 8 5.14z"/>'
+        + '</svg>';
+    /* 点击按钮：切换播放状态，不冒泡（避免触发下层「打开大图」） */
+    btn.addEventListener('click', function (e) {
+        e.stopPropagation();
+        e.preventDefault();
+        toggleVideoPlay(v);
+    });
+    v._playBtn = btn;
+
+    /* 视频状态变化时同步按钮图标 */
+    v.addEventListener('play', function () { _syncPlayerButton(v); });
+    v.addEventListener('pause', function () { _syncPlayerButton(v); });
+    v.addEventListener('ended', function () { _syncPlayerButton(v); });
+    /* ★ 换源/卸载时也要同步
+       换源后 paused 会变 true，但不一定触发 pause 事件，
+       所以监听 emptied / loadedmetadata 补一次。 */
+    v.addEventListener('emptied', function () { _syncPlayerButton(v); });
+    v.addEventListener('loadedmetadata', function () { _syncPlayerButton(v); });
+
+    /* 插到视频的父容器里（视频都是绝对定位/铺满父级，按钮也跟着父级定位） */
+    const host = v.parentElement;
+    if (host) {
+        /* 父容器需要 position:relative 才能让按钮正确定位 */
+        const cs = getComputedStyle(host);
+        if (cs.position === 'static') host.style.position = 'relative';
+        host.appendChild(btn);
+    }
+    _videoPlayers.add(v);
+    _syncPlayerButton(v);
+}
+
+/** 根据播放状态同步按钮图标 */
+function _syncPlayerButton(v) {
+    const btn = v && v._playBtn;
+    if (!btn) return;
+    const playing = !v.paused && !v.ended;
+    btn.classList.toggle('is-playing', playing);
+    btn.innerHTML = playing
+        ? '<svg viewBox="0 0 24 24" width="28" height="28" fill="currentColor">'
+          + '<rect x="6" y="5" width="4" height="14" rx="1"/>'
+          + '<rect x="14" y="5" width="4" height="14" rx="1"/></svg>'
+        : '<svg viewBox="0 0 24 24" width="28" height="28" fill="currentColor">'
+          + '<path d="M8 5.14v13.72a1 1 0 0 0 1.5.86l11-6.86a1 1 0 0 0 0-1.72l-11-6.86A1 1 0 0 0 8 5.14z"/></svg>';
+    btn.setAttribute('aria-label', playing ? '暂停视频' : '播放视频');
+}
+
+window.playVideoExclusive = playVideoExclusive;
+window.toggleVideoPlay = toggleVideoPlay;
+window.attachVideoPlayOverlay = attachVideoPlayOverlay;
+
+/** 清空视频 blob 缓存（页面卸载时释放内存） */
+function clearVideoBlobCache() {
+    _videoBlobCache.forEach((u) => { try { URL.revokeObjectURL(u); } catch (e) { } });
+    _videoBlobCache.clear();
+}
+window.addEventListener('beforeunload', clearVideoBlobCache);
+
+/* ============================================================
+ *  下载文件
+ * ------------------------------------------------------------
+ * ★ 原实现有个隐蔽的 bug：
+ *     a.click();
+ *     URL.revokeObjectURL(url);   ← 紧接着同步释放
+ *   浏览器的下载是异步的 —— a.click() 只是「发起」下载，
+ *   真正的数据读取在之后才发生。此时 blob URL 已被释放，
+ *   下载到一半就断了，**文件大小可能还对、但内容已经损坏**。
+ *
+ *   这正是「主页点下载得到的文件会损坏」的原因：
+ *   尤其是几十 MB 的视频，损坏概率更高
+ *   （浏览器来不及在释放前读完）。
+ *
+ * 修法：延迟释放，给下载足够时间读完数据。
+ *   用 setTimeout 给 60 秒余量；页面卸载时才兜底清理。
+ * ============================================================ */
+const _pendingDownloadUrls = new Set();
+
 function downloadImage(imageUrl, filename){
   fetch(imageUrl).then(res => res.blob()).then(blob => {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
-    a.href = url; a.download = filename || "comfyui_output.png";
-    document.body.appendChild(a); a.click(); document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-  }).catch(() => window.open(imageUrl, "_blank"));
+    a.href = url;
+    a.download = filename || "comfyui_output.png";
+    /* 部分浏览器要求元素在文档里才触发下载 */
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+
+    /* 延迟释放：绝对不能在 click 之后立刻 revoke。
+       大文件下载可能持续几十秒，这里留 60 秒余量。 */
+    _pendingDownloadUrls.add(url);
+    setTimeout(function () {
+      try { URL.revokeObjectURL(url); } catch (e) { }
+      _pendingDownloadUrls.delete(url);
+    }, 60000);
+  }).catch(err => {
+    console.warn('[下载] fetch 失败，改用直接打开:', err);
+    window.open(imageUrl, "_blank");
+  });
 }
+
+/* 页面关闭时清理尚未释放的 blob URL，避免内存泄漏 */
+window.addEventListener('beforeunload', function () {
+  _pendingDownloadUrls.forEach(function (u) {
+    try { URL.revokeObjectURL(u); } catch (e) { }
+  });
+  _pendingDownloadUrls.clear();
+});
 
 function extractNumberFromFilename(filename){
   const match = filename.match(/\d+/);
@@ -16422,7 +19076,9 @@ async function batchProcess() {
       if (slotKey === '1') {
         hasImg = (galleryPreviewIndex >= 0 && imageLibrary[galleryPreviewIndex]);
       } else {
-        hasImg = !!imageLibrary.find(img => img.slot === parseInt(slotKey, 10));
+        hasImg = (typeof findItemBySlot === "function")
+            ? !!findItemBySlot(parseInt(slotKey, 10))
+            : !!imageLibrary.find(img => img.slot === parseInt(slotKey, 10));
       }
       if (!hasImg) missingSlots.push({ slotKey, nodeKey: loadImageNodes[i] });
     }
@@ -16430,17 +19086,19 @@ async function batchProcess() {
 
     appendSystemMsg('❌ 批处理中止：主页提供的输入图与链路图输入点不匹配');
     appendSystemMsg('   链路图有 ' + loadImageNodes.length + ' 个 LoadImage 输入点（节点 '
-        + loadImageNodes.slice(0, 3).join(', ')
-        + (loadImageNodes.length > 3 ? ' …' : '') + '）');
+        + loadImageNodes.slice(0, MAX_REF_SLOTS).join(', ')
+        + (loadImageNodes.length > MAX_REF_SLOTS ? ' …' : '') + '）');
     for (const m of missingSlots) {
       appendSystemMsg('     • slot' + m.slotKey + '（对应节点 ' + m.nodeKey + '）'
           + (m.slotKey === '1'
               ? '：请在左侧图库选中一张图作为主图'
               : '：请在图库中右键一张图 →「设为第' + m.slotKey + '参考图」'));
     }
-    if (loadImageNodes.length > 3) {
+    /* 只在超过 MAX_REF_SLOTS 时才提示上限；
+       映射数量本身由 mappedCount 决定，正常范围内不该报警。 */
+    if (loadImageNodes.length > MAX_REF_SLOTS) {
       appendSystemMsg('   ⚠️ 工作流有 ' + loadImageNodes.length
-          + ' 个 LoadImage 节点，主页仅能映射前 3 个');
+          + ' 个 LoadImage 节点，主页最多映射 ' + MAX_REF_SLOTS + ' 个');
     }
     appendSystemMsg('   💡 若链路图输入点数量/顺序与预期不符，请打开链路图检查 LoadImage 节点');
     return false;
@@ -18216,33 +20874,31 @@ const galleryList = document.getElementById('galleryList');
   this.style.borderStyle = '';
   this.style.borderWidth = '';
 
-  const files = Array.from(e.dataTransfer.files).filter(f => f.type.startsWith('image/'));
-  if (!files.length) return;
-
-  let lastIndex = -1;
-
-  for (const file of files) {
-    const original = await readFileAsDataURL(file);
-    const thumbnail = await compressImage(file, THUMBNAIL_SIZE);
-    const preview = await compressImage(file, PREVIEW_SIZE);
-
-        imageLibrary.push({
-      thumbnail: thumbnail || original,
-      preview: preview || original,
-      original: original,
-      base64: preview ? ((preview.split(",")[1]) || null) : null,
-      name: file.name,
-      slot: null,
-      _lastAction: 'uploaded'
-    });
-
-    lastIndex = imageLibrary.length - 1;
+  /* ★ 从桌面拖入：图片和视频都接受
+     ------------------------------------------------------------
+     原来这里单独写了 `.filter(f => f.type.startsWith('image/'))`，
+     把视频全过滤掉了，所以只有「添加图片/视频」按钮能导入视频。
+     现在统一交给 importFilesToLibrary()，与按钮走同一条路径：
+     视频同样会存进 IndexedDB、抓首帧做封面。 */
+  const files = Array.from(e.dataTransfer.files).filter(f => {
+    if (!f) return false;
+    if (f.type && f.type.startsWith('image/')) return true;
+    if (f.type && f.type.startsWith('video/')) return true;
+    /* 有些系统（或从某些应用拖出）type 为空，退回按扩展名判断 */
+    return /\.(png|jpe?g|webp|gif|bmp|avif|mp4|webm|mkv|mov|m4v|avi)$/i.test(f.name || '');
+  });
+  if (!files.length) {
+    /* 拖入了不支持的类型，给个提示，避免「拖了没反应」的困惑 */
+    if (e.dataTransfer.files.length > 0) {
+      appendSystemMsg('⚠️ 只支持拖入图片或视频文件');
+    }
+    return;
   }
 
-  renderGallery();
-  if (lastIndex >= 0) {
-    galleryPreviewIndex = lastIndex;
-    selectImage(lastIndex);
+  try {
+    await importFilesToLibrary(files);
+  } catch (err) {
+    appendSystemMsg('❌ 拖入文件失败: ' + err.message);
   }
 });
 
@@ -19149,6 +21805,17 @@ function updateGalleryHighlight() {
         const idx = (idxAttr !== undefined && !isNaN(Number(idxAttr))) ? Number(idxAttr) : -1;
         el.classList.toggle('active', idx >= 0 && imageLibrary[idx] === activeItem);
     });
+
+    /* ★ 同步「槽位 1」徽标
+       ------------------------------------------------------------
+       多参考图模式下，选中的图要显示红色遮罩 + 数字 1。
+       而选中会从图库的任意点击路径发生（普通/Shift/Ctrl），
+       与其在每个分支都补一句，不如挂在 updateGalleryHighlight 里 ——
+       它是所有选中路径的必经点，一处覆盖全部。
+       内部会判断索引是否真的变了，没变就立刻返回，开销可忽略。 */
+    if (typeof refreshSlot1Badges === 'function') {
+        try { refreshSlot1Badges(); } catch (e) { }
+    }
 }
 
 function updateMainPreview() {
@@ -19168,6 +21835,11 @@ function updateMainPreview() {
     const hideVideo = function () {
         if (!videoEl) return;
         try { videoEl.pause(); } catch (e) { }
+        /* ★ 同图库预览窗：隐藏视频时移除播放按钮，
+           避免切到图片/空白后三角图标残留。 */
+        if (typeof detachVideoPlayOverlay === 'function') {
+            detachVideoPlayOverlay(videoEl);
+        }
         videoEl.style.display = 'none';
         videoEl.removeAttribute('src');
         try { videoEl.load(); } catch (e) { }
@@ -19197,8 +21869,11 @@ function updateMainPreview() {
             videoEl.muted = true;
             videoEl.defaultMuted = true;
             videoEl.loop = true;
-            videoEl.autoplay = true;
+            /* ★ 不自动播放：默认停在首帧，等用户点播放按钮 */
+            videoEl.autoplay = false;
             videoEl.playsInline = true;
+            /* ★ 同中央预览窗：默认 metadata 会让长视频播到中途缓冲不足而卡住 */
+            videoEl.preload = 'auto';
             videoEl.setAttribute('playsinline', '');
             videoEl.setAttribute('webkit-playsinline', '');
             videoEl.draggable = false;
@@ -19208,14 +21883,31 @@ function updateMainPreview() {
                 if (cur) showZoomWindow(cur.original, cur);
             });
             stage.appendChild(videoEl);
+            if (typeof watchVideoStall === 'function') watchVideoStall(videoEl);
         }
 
         const src = item.original || item.preview;
-        if (videoEl.getAttribute('src') !== src) {
-            videoEl.src = src;
-            const p = videoEl.play();
-            if (p && typeof p.catch === 'function') p.catch(function () { });
-        }
+        /* ★ 同左上方预览窗：走 blob 缓存，避免边播边请求导致的长视频卡顿 */
+        getPlayableVideoUrl(src).then(function (playable) {
+            if (!videoEl) return;
+            const cur = window.activeImage && window.activeImage.item;
+            if (!cur || (cur.original || cur.preview) !== src) return;   // 已切走，不覆盖
+            if (videoEl.getAttribute('src') === playable) return;
+            videoEl.src = playable;
+            /* ★ 停在首帧，不自动播放（避免多路解码抢资源） */
+            try { videoEl.pause(); } catch (e) { }
+            if (typeof attachVideoPlayOverlay === 'function') {
+                attachVideoPlayOverlay(videoEl);
+            }
+            /* 转码完成后自动切到流畅版（保持播放位置） */
+            if (typeof _onProxyReady === 'function') {
+                _onProxyReady(src, function (proxyUrl) {
+                    if (videoEl && videoEl.getAttribute('src') === playable) {
+                        _switchPlayerToProxy(videoEl, proxyUrl);
+                    }
+                });
+            }
+        });
         videoEl.style.display = 'block';
         return;
     }
