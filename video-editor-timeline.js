@@ -12,6 +12,10 @@
   'use strict';
 
   const HANDOFF_KEY = 'bluebox_video_editor_input';
+  /* 当前已加载素材的时间戳（payload.createdAt）。
+     用于判断主页是否又送来了新的一批视频 —— 窗口被复用时页面不会
+     重新加载，只能靠比对这个时间戳来发现「素材变了」。 */
+  let _handoffStamp = 0;
   const PROXY_BASE = 'http://127.0.0.1:8192';
 
   const $ = (id) => document.getElementById(id);
@@ -263,6 +267,9 @@
       $('veSubtitle').textContent = '没有收到视频';
       return false;
     }
+
+    /* 记下这批素材的时间戳，window.focus 时用它判断有没有新素材 */
+    if (payload.createdAt) _handoffStamp = payload.createdAt;
 
     const failed = [];
     for (const it of payload.items) {
@@ -936,6 +943,71 @@
     if (el) el.textContent = '缩放 ' + Math.round(state.pxPerSec) + 'px/s';
   }
 
+  /* ============================================================
+   *  缩放时间轴：保持播放头在屏幕上的位置稳定
+   * ------------------------------------------------------------
+   * 症状：拖动「缩放」滑块时，放大正常（播放头稳在中间），
+   *       但一缩小播放头就乱跳。
+   *
+   * 原因：旧实现只改了 state.pxPerSec 然后 renderTimeline()，
+   *       再调 followPlayhead()。而 followPlayhead 的职责是
+   *       「播放头跑出视窗才拉回来」—— 只要播放头还在可视区内，
+   *       它什么都不做，scrollLeft 保持原来的像素值。
+   *       但缩放后「每像素代表的时间」变了：
+   *         · 放大时内容变宽，旧 scrollLeft 对应的时刻变早，
+   *           但内容够宽，滚动被夹在合法范围内，看起来还行；
+   *         · 缩小时内容变窄，旧 scrollLeft 可能超出新的最大滚动量，
+   *           浏览器强制夹紧，播放头位置就被「扯」走了 ——
+   *           表现就是乱跳。
+   *
+   * 正确做法：缩放前后保持「播放头在视窗里的相对位置」不变。
+   *   记下缩放前播放头相对视窗中心的偏移比例，
+   *   缩放后按同样的比例换算回新的 scrollLeft。
+   *   这样放大缩小都围绕播放头进行，视觉上完全稳定。
+   * ============================================================ */
+  function applyZoomKeepingPlayhead(newPps, oldPps) {
+    const scroll = $('veTlScroll');
+    const vw = scroll ? scroll.clientWidth : 0;
+
+    /* 缩放前：播放头在视窗中的屏幕位置（像素） */
+    let anchorOnScreen = null;
+    if (scroll && vw > 0) {
+      anchorOnScreen = state.playhead * oldPps - scroll.scrollLeft;
+      /* 优先用「播放头相对视窗中心」做锚点；
+         若播放头不在视窗内，就退化成居中显示，避免出现莫名的偏移 */
+      if (anchorOnScreen < 0 || anchorOnScreen > vw) {
+        anchorOnScreen = vw / 2;
+      }
+    }
+
+    state.pxPerSec = newPps;
+    updateZoomLabel();
+    renderTimeline();
+
+    if (!scroll || vw <= 0) return;
+
+    /* 缩放后：按同样的屏幕位置反推 scrollLeft
+       scrollLeft = 播放头的像素坐标 - 它在屏幕上的位置
+
+       ★ 先强制一次布局读取（void scroll.offsetWidth）
+       ------------------------------------------------------------
+       renderTimeline() 里刚改了内容宽度，浏览器可能还没重排；
+       此时直接读 scroll.scrollWidth 会拿到【旧的】宽度，
+       算出来的 maxScroll 是错的，scrollLeft 被夹到错误位置，
+       表现就是缩小后播放头乱跳。读一次 offsetWidth 强制同步重排。 */
+    void scroll.offsetWidth;
+
+    const phX = state.playhead * newPps;
+    const maxScroll = Math.max(0, scroll.scrollWidth - vw);
+    const target = Math.max(0, Math.min(maxScroll, phX - anchorOnScreen));
+
+    /* 变化小于 1px 就不写，避免亚像素抖动 */
+    if (Math.abs(target - scroll.scrollLeft) >= 1) {
+      scroll.scrollLeft = target;
+    }
+    requestScrollbarUpdate();
+  }
+
   /** 缩放到刚好显示整个序列（无滚动） */
   function fitToWindow() {
     const scroll = $('veTlScroll');
@@ -958,10 +1030,11 @@
     const hi = parseFloat(slider.max);
     px = Math.max(lo, Math.min(hi, px));
 
-    state.pxPerSec = px;
+    /* 用带锚点的缩放，与滑块拖动保持一致的播放头行为：
+       否则「适应窗口」这种大幅缩小同样会把播放头甩飞。 */
+    const oldPps = state.pxPerSec;
     slider.value = px;
-    updateZoomLabel();
-    renderTimeline();
+    applyZoomKeepingPlayhead(px, oldPps);
 
     /* 缩到最小仍放不下时，说明总时长太长，提示一下 */
     if (total * lo > availW) {
@@ -2357,7 +2430,19 @@
       }
       clearPreviewContent();   // 只清媒体，保留缩放浮层
       const v = document.createElement('video');
-      v.src = src.url;
+      /* ★ 与 preloadNeighbors() 保持一致：有代理版就用代理版
+         ------------------------------------------------------------
+         之前这里固定用 src.url（原始 blob），而预加载器用的是
+         src.previewUrl || src.url，两者指向不同文件。
+
+         更关键的是：原始文件是从 IndexedDB 取出的 blob: URL，
+         播放 30 秒以上、码率较高的视频时，浏览器对这种「整块」
+         blob 源的长时解码容易出现后续数据无法继续解出，
+         表现为「播放到某处画面和声音都停住，但播放头还在走」。
+
+         代理版是后端转码出的、可通过 /video-file/ 以 HTTP Range
+         分块读取的版本，浏览器能按需缓冲，长视频播放稳定得多。 */
+      v.src = src.previewUrl || src.url;
       v.muted = state.previewMuted;
       v.volume = state.previewVolume;
       v.playsInline = true;
@@ -2491,12 +2576,115 @@
     syncPreviewToPlayhead();
     followPlayhead();   // 播放时让播放头保持在视窗内
 
+    /* 视频是否真的在前进？停滞就立刻处理，
+       否则播放头会一直空转（画面声音停了但进度条还在跑）。 */
+    monitorVideoProgress();
+
     if (state.playhead >= _total - 1e-6) {
       stopPlay();
       return;
     }
     state.rafId = requestAnimationFrame(tick);
   }
+
+  /* ============================================================
+   *  播放停滞监控
+   * ------------------------------------------------------------
+   * 症状：长视频（如 31s@24fps）播放到某处后，
+   *       播放头还在走，但画面和声音都停了。
+   * 原因：播放头由 tick() 里的计时器推进，而画面/声音来自
+   *       <video> 元素。两者相互独立 ——
+   *       视频一旦因为解码/缓冲问题停住，tick 毫不知情，
+   *       仍然按真实时间推播放头，于是出现「空转」。
+   *
+   * 处理：
+   *   1) 记录上次观察到 currentTime 前进的时间点；
+   *   2) 若播放中超过 STALL_MS 没有前进，判定为停滞；
+   *   3) 尝试自动恢复（重新 play），多次失败则提示并暂停。
+   * ============================================================ */
+  const STALL_MS = 1500;
+  let _lastVideoTime = -1;
+  let _lastVideoAdvanceAt = 0;
+  let _stallRetries = 0;
+  /* 画面冻结检测：记录上次解码帧数与未增长起始时刻 */
+  let _lastDecodedCount = -1;
+  let _decodedStuckSince = 0;
+
+  function monitorVideoProgress() {
+    const v = state.currentVideo;
+    if (!state.playing || !v) { _stallRetries = 0; _lastDecodedCount = -1; _decodedStuckSince = 0; return; }
+    /* 拖动时不判定 */
+    if (state.scrubbing) { _lastVideoAdvanceAt = performance.now(); return; }
+    /* 还没加载好，交给别处处理 */
+    if (v.readyState < 2) {
+      if (!_lastVideoAdvanceAt) _lastVideoAdvanceAt = performance.now();
+      return;
+    }
+
+    const t = v.currentTime;
+    const now = performance.now();
+
+    /* ---- 检测 B：时间在走，但解码帧数不增长 → 画面冻住 ----
+       ------------------------------------------------------------
+       主页预览窗出现过这种情况：currentTime 正常前进、各项指标正常，
+       画面却停在一帧不动。只监控 currentTime 是发现不了的。
+       这里用 webkitDecodedFrameCount 判断是否真有新帧解出，
+       冻住时轻微 seek 强制浏览器重新提交画面到合成器。 */
+    if (typeof v.webkitDecodedFrameCount === 'number') {
+      if (v.webkitDecodedFrameCount !== _lastDecodedCount) {
+        _lastDecodedCount = v.webkitDecodedFrameCount;
+        _decodedStuckSince = now;
+      } else if (_decodedStuckSince && now - _decodedStuckSince >= 2000) {
+        _decodedStuckSince = now;
+        console.warn('[play] 画面冻结（解码帧不增长），强制刷新', {
+          currentTime: t, decoded: v.webkitDecodedFrameCount,
+        });
+        try {
+          const t2 = Math.min(t + 0.05, (v.duration || t + 0.05) - 0.05);
+          v.currentTime = t2;
+          const p = v.play();
+          if (p && p.catch) p.catch(() => { });
+        } catch (e) { }
+      }
+    }
+
+    if (Math.abs(t - _lastVideoTime) > 0.005) {
+      _lastVideoTime = t;
+      _lastVideoAdvanceAt = now;
+      _stallRetries = 0;
+      return;
+    }
+
+    if (!_lastVideoAdvanceAt) { _lastVideoAdvanceAt = now; return; }
+    if (now - _lastVideoAdvanceAt < STALL_MS) return;
+
+    /* ---- 判定为停滞 ---- */
+    _lastVideoAdvanceAt = now;
+    if (_stallRetries < 2 && !v.ended) {
+      _stallRetries++;
+      console.warn('[play] 视频停滞，尝试恢复', {
+        currentTime: t,
+        readyState: v.readyState,
+        networkState: v.networkState,
+        error: v.error ? v.error.code : null,
+      });
+      try {
+        /* 部分情况下是元素被判为暂停：重新 seek 到播放头再播一次 */
+        const target = state.playhead;
+        v.currentTime = target;
+        const p = v.play();
+        if (p && p.catch) p.catch(() => { });
+      } catch (e) { }
+      return;
+    }
+
+    /* 恢复失败：明确告知用户，并停止播放，避免播放头空转误导 */
+    const err = v.error ? ('，错误码 ' + v.error.code) : '';
+    setStatus('播放中断：视频在 ' + t.toFixed(1) + 's 处无法继续解码' + err, 'error');
+    toast('播放中断：视频在该位置无法继续解码，已暂停', 'error');
+    stopPlay();
+  }
+
 
   function stopPlay() {
     state.playing = false;
@@ -3081,6 +3269,34 @@
     return data;
   }
 
+  /* ============================================================
+   *  渲染结果缓存（含参数）
+   * ------------------------------------------------------------
+   * 「应用」「保存至图库」「导出」最终都落到同一个后端接口
+   * /video-sequence，只是传入的 ops 不同。所以：
+   *
+   *   · 序列没变 + 渲染参数也没变  → 结果必然相同，可以复用；
+   *   · 任一发生变化               → 必须重新渲染。
+   *
+   * 缓存键 = 序列签名 + 渲染参数签名。
+   *   seqSignature() 覆盖片段的裁剪/变速/调色/淡入淡出等，
+   *   opsKey 覆盖输出格式/帧率/尺寸/码率/CRF/音码率。
+   *
+   * 这样：
+   *   · 应用后直接点导出，且导出参数与应用时一致 → 不再重渲
+   *   · 导出参数改过（改了分辨率/码率/格式）    → 正常重渲
+   *   · 应用后拖了片段再导出                    → 序列签名变了，重渲
+   * ============================================================ */
+
+  /** 把最终发给后端的 ops 提炼成稳定的缓存键 */
+  function opsSignature(ops) {
+    const keys = ['format', 'fps', 'width', 'height', 'video_bitrate',
+      'crf', 'audio_bitrate', 'resize_mode'];
+    const o = {};
+    keys.forEach((k) => { if (ops[k] !== undefined) o[k] = ops[k]; });
+    return JSON.stringify(o);
+  }
+
   async function renderSequence(onStatus, exportCfg) {
     if (state.seq.length === 0) throw new Error('序列为空');
 
@@ -3146,8 +3362,26 @@
       ops.crf = (ex.crf !== undefined) ? ex.crf : 20;
     }
     if (ex.audioBitrate) ops.audio_bitrate = Number(ex.audioBitrate);
+    /* ★ 应用（不传 exportCfg）时也补上相同的音频码率默认值
+       ------------------------------------------------------------
+       导出弹窗默认 128000，而「应用」之前不传这一项
+       （后端用缺省值，通常也是 128000）。
+       虽然实际产出相同，但 ops 字典的键不一样，
+       缓存签名就对不上，导出时会重渲一遍。
+       这里统一成同一个默认值，让两边签名一致。 */
+    else ops.audio_bitrate = 128000;
     if (!ops.width && firstSrc && firstSrc.width) ops.width = firstSrc.width;
     if (!ops.height && firstSrc && firstSrc.height) ops.height = firstSrc.height;
+
+    /* ---- 缓存命中检查：序列 + 参数都相同就直接复用 ----
+       放在 ops 算完之后，因为要拿最终的 ops 做键。
+       这样「应用」之后再导出（参数一致）不会重复渲染。 */
+    const _cacheKey = seqSignature() + '|' + opsSignature(ops);
+    if (state.lastUrl && state._lastResult && state._renderKey === _cacheKey) {
+      console.log('[渲染缓存] 序列与参数均未变化，复用上次结果');
+      if (onStatus) onStatus('复用上次渲染结果…');
+      return state._lastResult;
+    }
 
     let resp;
     try {
@@ -3162,6 +3396,10 @@
     let data = {};
     try { data = await resp.json(); } catch (e) { }
     if (!resp.ok || !data.ok) throw new Error(data.error || ('HTTP ' + resp.status));
+
+    /* 记录本次渲染的完整指纹（序列 + 参数），
+       下次「应用/保存/导出」只要指纹一致就直接复用，不再重渲。 */
+    state._renderKey = _cacheKey;
     return data;
   }
 
@@ -3182,6 +3420,14 @@
 
       state.appliedUrl = PROXY_BASE + data.url;
       state.lastUrl = state.appliedUrl;
+      /* ★ 补上缓存标记，让「保存至图库」能复用应用结果
+         ------------------------------------------------------------
+         原来只设了 lastUrl，没设 _lastSig / _lastResult，
+         于是 ensureRendered() 的缓存判断永远不命中，
+         「应用」后再点「保存至图库」会把整条序列重渲一遍。
+         （导出不走这里，它有自己的参数校验，见 renderSequence 的缓存键） */
+      state._lastSig = seqSignature();
+      state._lastResult = data;
 
       // 预览切到处理结果
       switchPreviewToApplied();
@@ -4002,7 +4248,13 @@
     crf: 20,
     audioBitrate: 128000,
     format: 'mp4',
-    fps: 24,         // 导出帧率；同时是时间轴「第 xxx 帧」的换算基准
+    /* ★ 帧率默认跟随工具栏当前生效值，而不是写死 24
+       ------------------------------------------------------------
+       写死 24 会导致：用户把工具栏设成 30fps 后点「应用」，
+       再点「导出」时 exporters 用 24 —— 两次渲染参数不同，
+       缓存必然失效，白白重渲一遍（30fps 的序列渲染很贵）。
+       这里改成取当前生效值，两边默认就对齐了。 */
+    fps: getExportFps() || 24,
   };
 
   /** 根据码率与时长相算预估大小 */
@@ -4707,10 +4959,10 @@
     });
 
     $('veZoom').addEventListener('input', (e) => {
-      state.pxPerSec = parseFloat(e.target.value);
-      updateZoomLabel();
-      renderTimeline();
-      followPlayhead();   // 缩放后把播放头拉回可视区
+      const newPps = parseFloat(e.target.value);
+      const oldPps = state.pxPerSec;
+      if (!isFinite(newPps) || newPps <= 0) return;
+      applyZoomKeepingPlayhead(newPps, oldPps);
     });
 
     /* 适应窗口：算出刚好放下整个序列的缩放，再夹到滑块范围内 */
@@ -4746,6 +4998,13 @@
     });
 
     const ok = await loadInput();
+    /* ★ 标记「这个页面已经加载完并读入素材」
+       ------------------------------------------------------------
+       主页用它来确认自己打开的是【新页面】而不是被复用还没刷新的旧页面。
+       覆盖值是本次素材的时间戳，主页可以据此判断是不是自己刚送的那一批。 */
+    try {
+        window._VE_READY = _handoffStamp || Date.now();
+    } catch (e) { }
     updateZoomLabel();
     renderBin();
     initTimelineInteractions();
@@ -4755,6 +5014,44 @@
                            //   这样首次渲染的帧号就用上了恢复后的帧率）
     initExportModal();
     renderAll();
+
+    /* ★ 监听「主页又送来了新的一批素材」
+       ------------------------------------------------------------
+       主页用固定窗口名打开编辑器，窗口已存在时浏览器只会把它提到
+       前面，页面不会重新加载 —— 里面仍是上一批素材。
+       主页每次都会把新的 payload（带 createdAt）写进 sessionStorage，
+       这里在窗口重新获得焦点时比对 createdAt：
+       变了就说明是新的一批，重新加载素材。
+
+       只比对 createdAt，避免用户切个窗口回来就把未保存的编辑清掉。 */
+    (function watchHandoff() {
+      let lastStamp = _handoffStamp;
+      const check = async function () {
+        let raw = null;
+        try { raw = sessionStorage.getItem(HANDOFF_KEY); } catch (e) { return; }
+        if (!raw) return;
+        let p = null;
+        try { p = JSON.parse(raw); } catch (e) { return; }
+        const stamp = p && p.createdAt;
+        if (!stamp || stamp === lastStamp) return;
+        lastStamp = stamp;
+        _handoffStamp = stamp;
+
+        const nowOk = await loadInput();
+        renderBin();
+        renderAll();
+        if (!nowOk) {
+          $('vePreview').innerHTML =
+            '<div class="ve-preview-empty">没有收到视频<br>' +
+            '<span style="font-size:12.5px;">请回到主页选中视频后重新打开编辑器</span></div>';
+        }
+        toast('已切换到主页最新选中的视频', 'ok');
+      };
+      window.addEventListener('focus', check);
+      document.addEventListener('visibilitychange', function () {
+        if (!document.hidden) check();
+      });
+    })();
 
     if (!ok) {
       $('vePreview').innerHTML =
