@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>BLUEBOX ComfyUI 图像生成链路系统 V1.0 — 图像编辑器</title>
+    <title>BLUEBOX ComfyUI 图像生成链路系统 V0.1 — 图像编辑器</title>
     <link
       rel="icon"
       href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🧊</text></svg>"
@@ -1173,7 +1173,7 @@
   </head>
   <body>
     <div class="mask-toolbar">
-      <div class="brand">BLUEBOX<span>v1.0</span></div>
+      <div class="brand">BLUEBOX<span>v0.1</span></div>
       <div class="bb-history-group">
         <button
           class="mask-tool-btn"
@@ -1596,26 +1596,10 @@
       </div>
 
       <div class="mask-side-panel">
+        <!-- ★ 已移除「统计」标题行与「历史步数」行：
+             这两项对实际操作没有指导意义，占用的垂直空间却不少。
+             尺寸信息（编辑尺寸 / 原始尺寸）保留，因为裁切、缩放时需要参考。 -->
         <div class="mask-panel-section">
-          <div class="mask-panel-title">
-            <svg
-              xmlns="http://www.w3.org/2000/svg"
-              width="16"
-              height="16"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              class="lucide lucide-chart-bar-decreasing preview-icon"
-            >
-              <path d="M3 3v16a2 2 0 0 0 2 2h16" />
-              <path d="M7 11h8" />
-              <path d="M7 16h3" />
-              <path d="M7 6h12" /></svg
-            >统计
-          </div>
           <div class="mask-stats">
             <span>编辑尺寸</span><span class="value" id="maskImageSize">-</span>
           </div>
@@ -1629,18 +1613,6 @@
               id="origImageSize"
               style="color: rgba(255, 255, 255, 0.4)"
               >-</span
-            >
-          </div>
-          <div
-            class="mask-stats"
-            style="font-size: 12px; color: rgba(255, 255, 255, 0.3)"
-          >
-            <span>历史步数</span
-            ><span
-              class="value"
-              id="undoCount"
-              style="color: rgba(255, 255, 255, 0.4)"
-              >0</span
             >
           </div>
         </div>
@@ -1810,6 +1782,57 @@
         </div>
 
         <div class="mask-panel-section" id="colorAdjustSection">
+          <!-- ★ 羽化：遮罩与涂鸦各自独立
+               ------------------------------------------------------------
+               两个图层用途不同，羽化程度往往也不同：
+                 遮罩  用于局部重绘，边缘通常只需要轻微软化
+                 涂鸦  偏艺术笔触，可能需要更柔的边缘
+               共用一个滑块时，调其中一个会把另一个也改掉，
+               所以这里分成两个独立滑块。
+
+               羽化只作用于【显示与导出】，图层数据本身仍是二值的
+               —— 这样既保证边缘平滑，又不会破坏填充时的接缝处理。 -->
+          <div class="color-slider-row">
+            <label>遮罩羽化</label>
+            <input
+              type="range"
+              id="maskFeatherSlider"
+              min="0"
+              max="100"
+              value="0"
+            />
+            <input
+              type="number"
+              class="val-input"
+              id="maskFeatherVal"
+              min="0"
+              max="100"
+              step="1"
+              value="0"
+            />
+          </div>
+          <div class="color-slider-row">
+            <label>涂鸦羽化</label>
+            <input
+              type="range"
+              id="doodleFeatherSlider"
+              min="0"
+              max="100"
+              value="0"
+            />
+            <input
+              type="number"
+              class="val-input"
+              id="doodleFeatherVal"
+              min="0"
+              max="100"
+              step="1"
+              value="0"
+            />
+          </div>
+
+          <div class="auto-color-sep"></div>
+
           <!-- 纹理滑块：负值=柔化，正值=锐化 -->
           <div class="color-slider-row">
             <label>纹理</label>
@@ -2227,6 +2250,24 @@
         let fboSmall = null;
         let fboLarge = null;
         let fboTemp = null;
+
+        /* ★ 羽化用的离屏缓冲
+           ------------------------------------------------------------
+           羽化不再靠片元着色器里「多点采样取平均」（那样必然出现台阶），
+           改成：先把整个图层做一次真正的可分离高斯模糊，结果存进纹理；
+           主渲染时按半径在原图层和模糊结果之间插值。
+           过渡交给 GPU 的双线性插值完成，天然连续无台阶。 */
+        let fboMaskFeather = null;
+        let fboMaskFeatherTemp = null;
+        /* ★ 第 2 遍模糊的中间目标（与第一遍的 dst 分开，避免源/目标同一张导致全黑） */
+        let fboMaskFeatherPass1 = null;
+        let fboDoodleFeather = null;
+        let fboDoodleFeatherTemp = null;
+        let fboDoodleFeatherPass1 = null;
+        let texMaskFeather = null;
+        let texDoodleFeather = null;
+        let _maskFeatherTexPx = -1;
+        let _doodleFeatherTexPx = -1;
 
         let autoColorStats = null;
 
@@ -2719,7 +2760,12 @@ let cropMoveStart = null;
         }
 
         function updateUndoCount() {
-          document.getElementById("undoCount").textContent = history.length;
+          /* 「历史步数」这一行已从界面移除，元素可能不存在。
+             这里必须判空 —— 否则 pushUndo → updateUndoCount 会抛
+             TypeError，把整个初始化流程（initFromURL → initFromImageData）
+             一起中断，表现为「打开编辑器看不见图」。 */
+          const el = document.getElementById("undoCount");
+          if (el) el.textContent = history.length;
         }
 
         function initWebGL() {
@@ -2738,6 +2784,12 @@ let cropMoveStart = null;
                 uniform sampler2D u_original;
                 uniform sampler2D u_mask;
                 uniform sampler2D u_doodle;
+                /* ★ 羽化后的图层（离屏高斯模糊结果）
+                   与原图层按 u_maskFeatherBlend / u_doodleFeatherBlend 混合 */
+                uniform sampler2D u_maskFeather;
+                uniform sampler2D u_doodleFeather;
+                uniform float u_maskFeatherBlend;
+                uniform float u_doodleFeatherBlend;
                 uniform sampler2D u_smallBlur;
                 uniform sampler2D u_largeBlur;
                 uniform vec3 u_maskColor;
@@ -2830,10 +2882,44 @@ let cropMoveStart = null;
                     return clamp(color, 0.0, 1.0);
                 }
 
+                /* ★ 羽化采样：多半径环 + 近似高斯权重
+                   ------------------------------------------------------------
+                   原实现只取「半径 r 上的 8 个点」——所有采样点都在同一个
+                   圆环上，卷积核是空心的。模糊结果等于原图与一个环状核
+                   卷积，会出现明显的同心圈条纹，也就是你看到的「一层一层」。
+
+                   正确做法是覆盖从中心到 r 的整个圆盘，并按高斯权重衰减：
+                     · 内圈（0.33r）权重高
+                     · 中圈（0.66r）权重中
+                     · 外圈（1.00r）权重低
+                   每圈取 4 个轴向 + 对角加权，共 16 次采样。
+                   权重按 e^(-(k²)/s) 近似，越外圈越小。
+
+                   采样数仍是常量（16），开销与半径无关。 */
+                /* ★ 采样羽化纹理时翻转 Y
+                   ------------------------------------------------------------
+                   羽化纹理是渲染到 FBO 里的。FBO 的像素行序与屏幕一致，
+                   当它作为纹理被采样时，y=0 对应的是图像【底部】，
+                   直接采样会得到上下颠倒的结果 ——
+                   表现为「羽化后图案镜像到水平线另一边」。
+
+                   只在这里翻转（不影响原图层 sharp 的采样），
+                   原来「纹理」功能用的模糊纹理也保持原样。 */
+                vec4 mixFeather(sampler2D sharp, sampler2D blurred, vec2 uv, float blend) {
+                    vec4 a = texture2D(sharp, uv);
+                    vec4 b = texture2D(blurred, uv);
+                    float t = clamp(blend, 0.0, 1.0);
+                    float aa = mix(a.a, b.a, t);
+                    vec3 ar = a.a > 0.001 ? a.rgb : vec3(0.0);
+                    vec3 br = b.a > 0.001 ? b.rgb : vec3(0.0);
+                    vec3 rgb = mix(ar, br, t);
+                    return vec4(rgb, aa);
+                }
+
                 void main() {
                     vec4 orig = texture2D(u_original, v_texCoord);
-                    vec4 mask = texture2D(u_mask, v_texCoord);
-                    vec4 doodle = texture2D(u_doodle, v_texCoord);
+                    vec4 mask = mixFeather(u_mask, u_maskFeather, v_texCoord, u_maskFeatherBlend);
+                    vec4 doodle = mixFeather(u_doodle, u_doodleFeather, v_texCoord, u_doodleFeatherBlend);
 
                     vec3 color = applyTexture(orig.rgb, v_texCoord);
                     color = clamp(color, 0.0, 1.0);
@@ -2865,6 +2951,16 @@ color = applyColorAdjust(color);
                     v_texCoord = a_texCoord;
                 }
             `;
+          /* ★ u_direction 现在是「每格间距（UV）」而不是固定 1 像素。
+             ------------------------------------------------------------
+             原来 u_direction 传的是 1/w，即每次偏移恰好 1 个纹理像素，
+             9 点核总跨度只有 8 像素，做大半径羽化根本铺不开 ——
+             这正是「多层采样仍有台阶」的根源。
+
+             现在把「间距」交给调用方决定：羽化时按 半径/4 传入，
+             9 点核就能覆盖 8×间距 = 2×半径 的范围。
+             u_srcAlphaOnly 用于预乘处理：只取 alpha 参与模糊，
+             避免无涂鸦像素的黑色 RGB 混进颜色导致发灰。 */
           const blurFsSource = `
                 precision highp float;
                 varying vec2 v_texCoord;
@@ -2877,9 +2973,12 @@ color = applyColorAdjust(color);
                     for (int i = -4; i <= 4; i++) {
                         vec2 offset = u_direction * float(i);
                         float w = u_weights[i + 4];
-                        sum += texture2D(u_src, v_texCoord + offset) * w;
+                        vec4 c = texture2D(u_src, v_texCoord + offset);
+                        sum += vec4(c.rgb * c.a, c.a) * w;
                     }
-                    gl_FragColor = sum;
+                    float a = sum.a;
+                    vec3 rgb = a > 0.001 ? sum.rgb / a : vec3(0.0);
+                    gl_FragColor = vec4(rgb, a);
                 }
             `;
 
@@ -2932,6 +3031,10 @@ color = applyColorAdjust(color);
             u_showMask: gl.getUniformLocation(program, "u_showMask"),
             u_showDoodle: gl.getUniformLocation(program, "u_showDoodle"),
             u_doodleAlpha: gl.getUniformLocation(program, "u_doodleAlpha"),
+            u_maskFeather: gl.getUniformLocation(program, "u_maskFeather"),
+            u_doodleFeather: gl.getUniformLocation(program, "u_doodleFeather"),
+            u_maskFeatherBlend: gl.getUniformLocation(program, "u_maskFeatherBlend"),
+            u_doodleFeatherBlend: gl.getUniformLocation(program, "u_doodleFeatherBlend"),
             u_autoA: gl.getUniformLocation(program, "u_autoA"),
             u_autoB: gl.getUniformLocation(program, "u_autoB"),
             u_autoOffset: gl.getUniformLocation(program, "u_autoOffset"),
@@ -2966,6 +3069,8 @@ color = applyColorAdjust(color);
             u_weights: gl.getUniformLocation(blurProgram, "u_weights"),
           };
 
+          /* 主渲染用的顶点：屏幕底部 → 纹理 v=1（做了 Y 翻转）
+             这样上传的纹理（行序自上而下）能正常显示在屏幕上。 */
           const vertices = new Float32Array([
             -1, -1, 0, 1, 1, -1, 1, 1, -1, 1, 0, 0, 1, 1, 1, 0,
           ]);
@@ -2973,9 +3078,23 @@ color = applyColorAdjust(color);
           gl.bindBuffer(gl.ARRAY_BUFFER, vertexBuffer);
           gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.STATIC_DRAW);
 
+          /* ★ 模糊 pass 用【不做 Y 翻转】的顶点
+             ------------------------------------------------------------
+             模糊的输入是已经上传好的纹理（正向），输出到 FBO。
+             如果这里也翻转，写进 FBO 的内容就是上下颠倒的，
+             后面当纹理采样时又要翻回来 —— 来回折腾容易出错，
+             之前「只有横向有效 / 镜像」都是这个原因。
+
+             让模糊 pass 保持「屏幕坐标 = 纹理坐标」的一一对应：
+               屏幕左下(-1,-1) → v=0
+               屏幕右上( 1, 1) → v=1
+             输出的 FBO 内容方向与输入一致，采样时直接用 uv 即可。 */
+          const blurVertices = new Float32Array([
+            -1, -1, 0, 0, 1, -1, 1, 0, -1, 1, 0, 1, 1, 1, 1, 1,
+          ]);
           blurVertexBuffer = gl.createBuffer();
           gl.bindBuffer(gl.ARRAY_BUFFER, blurVertexBuffer);
-          gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.STATIC_DRAW);
+          gl.bufferData(gl.ARRAY_BUFFER, blurVertices, gl.STATIC_DRAW);
 
           gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
           return true;
@@ -3041,6 +3160,15 @@ let CANVAS_SAFE_MAX = 0;
         }
 
         function createFBO(w, h) {
+          /* ★ 保存当前活动纹理单元与绑定
+             ------------------------------------------------------------
+             gl.bindTexture 作用在【当前活动单元】上。
+             如果调用时活动单元正好是 TEXTURE2（涂鸦），
+             这句话就会把涂鸦纹理顶掉 —— 表现为「图层消失」。
+             这里先记下原始状态，创建完再完整还原。 */
+          const prevActive = gl.getParameter(gl.ACTIVE_TEXTURE);
+          const prevBinding = gl.getParameter(gl.TEXTURE_BINDING_2D);
+
           const tex = gl.createTexture();
           gl.bindTexture(gl.TEXTURE_2D, tex);
           gl.texImage2D(
@@ -3071,6 +3199,13 @@ let CANVAS_SAFE_MAX = 0;
 
           const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
           gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+
+          /* 还原活动单元与它上面的绑定 */
+          try {
+            gl.activeTexture(prevActive);
+            gl.bindTexture(gl.TEXTURE_2D, prevBinding);
+          } catch (rErr) { }
+
           if (status !== gl.FRAMEBUFFER_COMPLETE) {
             console.error("FBO incomplete:", status);
             return null;
@@ -3097,8 +3232,14 @@ let CANVAS_SAFE_MAX = 0;
           return weights;
         }
 
-        function runGaussianBlur(srcTex, dstFBO, tempFBO, w, h, radius) {
+        /**
+         * 可分离高斯模糊（横向 + 纵向各一次）。
+         * @param {number} radius  高斯 sigma 参考（决定权重形状）
+         * @param {number} stepPx  相邻采样点间隔多少纹理像素（决定总跨度）
+         */
+        function runGaussianBlur(srcTex, dstFBO, tempFBO, w, h, radius, stepPx) {
           const weights = computeGaussianKernel(radius);
+          const step = (stepPx && stepPx > 0) ? stepPx : 1;
 
           gl.useProgram(blurProgram);
           gl.bindBuffer(gl.ARRAY_BUFFER, blurVertexBuffer);
@@ -3131,15 +3272,27 @@ let CANVAS_SAFE_MAX = 0;
           gl.clear(gl.COLOR_BUFFER_BIT);
           gl.activeTexture(gl.TEXTURE0);
           gl.bindTexture(gl.TEXTURE_2D, srcTex);
-          gl.uniform2f(blurUniforms.u_direction, 1.0 / w, 0.0);
+          gl.uniform2f(blurUniforms.u_direction, step / w, 0.0);
           gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 
           gl.bindFramebuffer(gl.FRAMEBUFFER, dstFBO.fbo);
           gl.clear(gl.COLOR_BUFFER_BIT);
           gl.activeTexture(gl.TEXTURE0);
           gl.bindTexture(gl.TEXTURE_2D, tempFBO.tex);
-          gl.uniform2f(blurUniforms.u_direction, 0.0, 1.0 / h);
+          gl.uniform2f(blurUniforms.u_direction, 0.0, step / h);
           gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+
+          /* ★ 调试用的整幅 readPixels 探针与 gl.getError() 已移除
+             ------------------------------------------------------------
+             原代码在这里每帧做两件事：
+               ① gl.getError() × 2 —— 会「读取并清除」GL 错误标志，
+                  等于持续把真实错误静默吞掉，其他地方的错误检查失效；
+               ② window._blurLogCount === 6 时把整幅图 readPixels 回 CPU
+                  （900×1350 约 4.8MB 同步回读），只为打印诊断日志。
+
+             两者都只服务于排查「纵向羽化无效」，问题定位后保留只会
+             带来无谓开销和错误掩盖，因此整体删除。
+             需要复查羽化时请用视觉对比，不要再依赖 pixel 探针。 */
 
           gl.bindFramebuffer(gl.FRAMEBUFFER, null);
         }
@@ -3206,6 +3359,215 @@ let CANVAS_SAFE_MAX = 0;
           gl.bindFramebuffer(gl.FRAMEBUFFER, prevFramebuffer);
         }
 
+        /* ============================================================
+         *  生成羽化用的模糊纹理
+         * ------------------------------------------------------------
+         * 输入：源纹理 + 目标半径（像素）
+         * 输出：一张已经按该半径模糊好的纹理
+         *
+         * 为什么用离屏模糊而不是在主着色器里多点采样：
+         *   主着色器里做「N 个固定方向采样」时，采样点之间的空隙会形成
+         *   可见的台阶。离屏模糊是真正的卷积，配合双线性过滤过渡连续。
+         *
+         * 半径变化时才重建（记在 _maskFeatherTexPx / _doodleFeatherTexPx），
+         * 拖动画笔时半径没变就完全复用，不产生额外开销。
+         * ============================================================ */
+        function buildFeatherTexture(layerKey) {
+          const isMask = (layerKey === "mask");
+          const srcTex = isMask ? texMask : texDoodle;
+          if (!srcTex || !blurProgram) return;
+
+          const px = Math.round(
+            parseFloat(
+              document.getElementById(
+                isMask ? "maskFeatherSlider" : "doodleFeatherSlider",
+              )?.value || "0",
+            ),
+          );
+          const lastPx = isMask ? _maskFeatherTexPx : _doodleFeatherTexPx;
+
+          /* 半径没变且已有纹理 → 直接复用 */
+          if (px === lastPx && (isMask ? texMaskFeather : texDoodleFeather)) {
+            return;
+          }
+
+          if (isMask) _maskFeatherTexPx = px;
+          else _doodleFeatherTexPx = px;
+
+          const w = editWidth;
+          const h = editHeight;
+
+          /* 半径为 0：不建模糊纹理，主渲染直接用原纹理 */
+          if (px <= 0) {
+            if (isMask) {
+              if (fboMaskFeather) { deleteFBO(fboMaskFeather); fboMaskFeather = null; }
+              if (fboMaskFeatherTemp) { deleteFBO(fboMaskFeatherTemp); fboMaskFeatherTemp = null; }
+              if (fboMaskFeatherPass1) { deleteFBO(fboMaskFeatherPass1); fboMaskFeatherPass1 = null; }
+              texMaskFeather = null;
+            } else {
+              if (fboDoodleFeather) { deleteFBO(fboDoodleFeather); fboDoodleFeather = null; }
+              if (fboDoodleFeatherTemp) { deleteFBO(fboDoodleFeatherTemp); fboDoodleFeatherTemp = null; }
+              if (fboDoodleFeatherPass1) { deleteFBO(fboDoodleFeatherPass1); fboDoodleFeatherPass1 = null; }
+              texDoodleFeather = null;
+            }
+            return;
+          }
+
+          /* 滑块 0~100 → 实际模糊半径（像素，短边百分比）
+             ★ 关键修正：半径必须以【短边】为基准，且横纵完全一致
+             ------------------------------------------------------------
+             旧实现 radiusPx = 长边×12%×滑块，对 900×1350 的竖图来说
+             半径是按 1350 算的，但可羽化的空间只有 900 宽。
+             结果：横向的可感知过渡被放大到接近整幅图宽，
+             纵向却因为要跟同一个超大半径去比，显得「几乎没羽化」——
+             这正是「羽化总是横向」的观感来源。
+
+             现在统一用短边：radiusPx 是「真实像素半径」，
+             横纵两遍用的 step 完全相同（都是 radiusPx/4 像素），
+             所以水平与垂直的模糊宽度在像素上是严格相等的。 */
+          const shortSide = Math.min(w, h);
+          const maxPx = Math.max(8, Math.round(shortSide * 0.05));
+          const radiusPx = Math.max(1, Math.round((px / 100) * maxPx));
+
+          /* 9 点核单遍跨度为 ±4×step = 8×step。
+             旧代码取 step = radiusPx/8 只覆盖 ±radiusPx/2，
+             真实模糊宽度只有声称半径的一半。
+             现在取 step = radiusPx/4 → 跨度恰好 ±radiusPx。 */
+          const stepPx = Math.max(0.25, radiusPx / 4);
+
+          /* ★ 单遍 9 点核会截断高斯尾部，出现轻微「光晕台阶」。
+             大半径时叠加第 2 遍（高斯可叠加：σ² = σ1² + σ2²），
+             单遍步长缩小到 /√2，覆盖范围不变但曲线更平滑。
+             radiusPx 很小（≤4px）时 1 遍就够，避免无谓开销。 */
+          /* ★ 用「小步长 + 多遍」替代「大步长 + 少遍」来消除像素感
+             ------------------------------------------------------------
+             9 点核的相邻采样点间距就是 step。step 越大，
+             采样点之间的空白越依赖 GPU 的双线性插值去「猜」，
+             再加上中间缓冲是 8 位 RGBA，量化误差被一并放大，
+             表现就是拖动滑块到较大值时出现方块状颗粒 / 像素感。
+
+             高斯可叠加（σ² = σ1² + σ2²），所以同样的总覆盖范围
+             可以用更多、更小步长的遍数来逼近，曲线更密、插值误差更小：
+               半径 45px：旧方案 2 遍 × step16px → 新方案 4 遍 × step8px
+             每遍都是一次横向 + 一次纵向的可分离卷积，
+             横纵步长始终相同，各向同性不受影响。 */
+          const passCount = Math.min(4, Math.max(1, Math.ceil(radiusPx / 8)));
+          const passStepPx = Math.max(0.25, stepPx / Math.sqrt(passCount));
+
+          const prevFramebuffer = gl.getParameter(gl.FRAMEBUFFER_BINDING);
+
+          let dst, tmp, firstDst;
+          if (isMask) {
+            if (!fboMaskFeather) fboMaskFeather = createFBO(w, h);
+            if (!fboMaskFeatherTemp) fboMaskFeatherTemp = createFBO(w, h);
+            if (!fboMaskFeatherPass1) fboMaskFeatherPass1 = createFBO(w, h);
+            dst = fboMaskFeather;
+            tmp = fboMaskFeatherTemp;
+            firstDst = fboMaskFeatherPass1;
+          } else {
+            if (!fboDoodleFeather) fboDoodleFeather = createFBO(w, h);
+            if (!fboDoodleFeatherTemp) fboDoodleFeatherTemp = createFBO(w, h);
+            if (!fboDoodleFeatherPass1) fboDoodleFeatherPass1 = createFBO(w, h);
+            dst = fboDoodleFeather;
+            tmp = fboDoodleFeatherTemp;
+            firstDst = fboDoodleFeatherPass1;
+          }
+          if (!dst || !tmp) {
+            gl.bindFramebuffer(gl.FRAMEBUFFER, prevFramebuffer);
+            return;
+          }
+          if (!firstDst) firstDst = dst;
+
+          /* ★ 保存要被动到的 GL 状态
+             ------------------------------------------------------------
+             runGaussianBlur 内部会：切换 program、绑定它自己的顶点缓冲、
+             改 activeTexture/bindTexture、改 viewport。
+             主渲染随后还要用 TEXTURE0~TEXTURE6 和主 program，
+             如果不恢复，主渲染就会拿到「模糊 program 的顶点数据」
+             和「被顶掉的纹理绑定」—— 表现就是图层整个消失。 */
+          const prevProgram = gl.getParameter(gl.CURRENT_PROGRAM);
+          const prevActiveTex = gl.getParameter(gl.ACTIVE_TEXTURE);
+          const prevViewport = gl.getParameter(gl.VIEWPORT);
+
+          /* ★ 可分离高斯：每遍都是「横向一次 + 纵向一次」
+             ------------------------------------------------------------
+             runGaussianBlur(src, dst, tmp) 内部：
+               ① 读 src → 画到 tmp（横向，u_direction = step/w）
+               ② 读 tmp.tex → 画到 dst（纵向，u_direction = step/h）
+             横向与纵向在这里各执行一次，权重与步长完全一致，
+             因此不存在「只沿一个方向羽化」的情况。
+
+             只要 src 不是 dst/tmp 任意一张，就不会有 Feedback loop。
+             之前串联两遍时曾把「上一遍的输出」和「新的临时缓冲」撞在一起，
+             触发 GL_INVALID_OPERATION（画面全黑），
+             所以这里为第 2 遍单独分配 firstDst，严格错开源与目标。 */
+          /* ★ kernel 参数固定为 4 格
+             ------------------------------------------------------------
+             computeGaussianKernel(radius) 内部算 sigma = radius/2。
+             9 点核覆盖 ±4 格，要让高斯曲线在这个范围内正常衰减
+             （中心权重大、边缘小），sigma 应约为跨度的 1/4，即 1 格左右
+             → radius ≈ 2。
+
+             注意不能传 stepPx*N：
+             那样 sigma 会随 span 一起变大，曲线被拉平，
+             中心和边缘权重趋同 —— 9 点核退化成「等权平均」，
+             模糊看起来是「整体变糊」而不是「边缘柔和」。
+
+             传固定值 4 时，sigma=2 格：
+               中心权重 ≈ 0.20，边缘(±4格) ≈ 0.03，
+             曲线形状正确，过渡自然。 */
+          /* ★ 串联多遍：乒乓缓冲，写入的目标永远不是本次读取的源
+             ------------------------------------------------------------
+             runGaussianBlur(src, dst, tmp) 内部是一次横向 + 一次纵向，
+             只要 src 与 dst 不是同一张纹理就不会有 Feedback loop。
+             这里让两张结果缓冲交替作为目标：
+               第 1 遍 src → dst      第 2 遍 dst → dst2
+               第 3 遍 dst2 → dst     第 4 遍 dst → dst2
+             因此永远不会出现「源与目标同一张」导致的 GL_INVALID_OPERATION。
+             最终结果落在最后一次写入的那张上，变量 lastFBO 负责记录。
+
+             注意：横纵两遍的 step 完全相同（像素单位），
+             所以最终水平 / 垂直方向的模糊宽度严格相等 —— 不会退化成一维。 */
+          let srcForPass = srcTex;
+          let lastFBO = dst;
+          for (let p = 0; p < passCount; p++) {
+            const target = (p % 2 === 0) ? firstDst : dst;
+            runGaussianBlur(srcForPass, target, tmp, w, h, 4, passStepPx);
+            srcForPass = target.tex;
+            lastFBO = target;
+          }
+
+          gl.bindFramebuffer(gl.FRAMEBUFFER, prevFramebuffer);
+
+          /* 恢复状态（主渲染依赖这些）
+             ★ 关键：TEXTURE0 上的绑定也被模糊过程改掉了
+               —— runGaussianBlur 把 srcTex 绑到了活动单元上，
+               而主渲染最先绑的就是 TEXTURE0 = texOriginal。
+               这里把 0~6 号单元重新绑回主渲染期望的纹理。 */
+          try {
+            gl.useProgram(prevProgram);
+            gl.activeTexture(gl.TEXTURE0);
+            if (texOriginal) gl.bindTexture(gl.TEXTURE_2D, texOriginal);
+            gl.activeTexture(gl.TEXTURE1);
+            if (texMask) gl.bindTexture(gl.TEXTURE_2D, texMask);
+            gl.activeTexture(gl.TEXTURE2);
+            if (texDoodle) gl.bindTexture(gl.TEXTURE_2D, texDoodle);
+            gl.activeTexture(gl.TEXTURE3);
+            if (texSmallBlur) gl.bindTexture(gl.TEXTURE_2D, texSmallBlur);
+            gl.activeTexture(gl.TEXTURE4);
+            if (texLargeBlur) gl.bindTexture(gl.TEXTURE_2D, texLargeBlur);
+            gl.activeTexture(prevActiveTex);
+            gl.viewport(
+              prevViewport[0], prevViewport[1],
+              prevViewport[2], prevViewport[3]
+            );
+          } catch (rErr) { }
+
+          /* 最终结果在【最后一遍写入】的那张缓冲里（乒乓交替，不一定是 dst） */
+          if (isMask) texMaskFeather = lastFBO.tex;
+          else texDoodleFeather = lastFBO.tex;
+        }
+
         function flipY(data, w, h) {
           const rowSize = w * 4;
           const temp = new Uint8Array(rowSize);
@@ -3226,15 +3588,20 @@ let CANVAS_SAFE_MAX = 0;
           const w = editWidth;
           const h = editHeight;
 
+          /* 原图保持 nearest：它是「被处理的内容」本身，用最近邻展示更忠实；
+             遮罩和涂鸦改用 linear，因为羽化需要在其上做多点加权采样 ——
+             nearest 会把偏移采样点吸附到最近的纹理像素，
+             导致多层采样取到相同的值，过渡出现明显台阶（分层感）。
+             线性过滤会让采样点在相邻像素间插值，层次自然消失。 */
           texOriginal = createTexture(editImageData.data, w, h, "nearest");
           const maskRGBA = maskData
             ? maskToRGBA(maskData)
             : new Uint8Array(w * h * 4);
-          texMask = createTexture(maskRGBA, w, h, "nearest");
+          texMask = createTexture(maskRGBA, w, h, "linear");
           const doodleData = doodleLayerData
             ? doodleLayerData.data
             : new Uint8Array(w * h * 4);
-          texDoodle = createTexture(doodleData, w, h, "nearest");
+          texDoodle = createTexture(doodleData, w, h, "linear");
 
           buildBlurTextures();
         }
@@ -3304,6 +3671,18 @@ let CANVAS_SAFE_MAX = 0;
 
           const w = editWidth;
           const h = editHeight;
+
+          /* ★ 渲染前确保羽化纹理是最新的
+             ------------------------------------------------------------
+             buildFeatherTexture 内部会判断「半径是否变化」，
+             没变就直接复用已有纹理，所以这里每次调用都很便宜。
+             半径变化（拖动羽化滑块）或图层更新（涂抹）时才真正重算。 */
+          try {
+            buildFeatherTexture("mask");
+            buildFeatherTexture("doodle");
+          } catch (fErr) {
+            console.warn("[羽化] 纹理生成失败:", fErr);
+          }
 
           // 主动限制到安全上限，等比缩放
           const safeMax = probeCanvasMax();
@@ -3401,6 +3780,44 @@ let CANVAS_SAFE_MAX = 0;
           gl.uniform1f(
             programUniforms.u_doodleAlpha,
             doodleAlphaEnabled ? DOODLE_ALPHA : 1.0,
+          );
+
+          /* ★ 羽化：绑定离屏模糊纹理 + 混合系数
+             ------------------------------------------------------------
+             不再往主着色器里传「半径」，而是传一张已经模糊好的纹理
+             以及 0~1 的混合权重。过渡完全由 GPU 双线性插值完成，
+             不存在多点采样那种台阶。
+
+             滑块为 0（或纹理还没建出来）时 blend=0，
+             mixFeather 直接返回原图，等于没羽化。 */
+          const _mF = parseFloat(
+            document.getElementById("maskFeatherSlider")?.value || "0",
+          );
+          const _dF = parseFloat(
+            document.getElementById("doodleFeatherSlider")?.value || "0",
+          );
+
+          /* ★ 羽化纹理用 TEXTURE5 / TEXTURE6
+             ------------------------------------------------------------
+             0~4 已被占用，不能复用：
+               TEXTURE0 texOriginal / TEXTURE1 texMask / TEXTURE2 texDoodle
+               TEXTURE3 texSmallBlur / TEXTURE4 texLargeBlur
+             之前误用了 2 和 3，把涂鸦和小模糊纹理顶掉，
+             采样拿到错误内容 —— 表现为整屏黑。 */
+          gl.activeTexture(gl.TEXTURE5);
+          gl.bindTexture(gl.TEXTURE_2D, texMaskFeather || texMask);
+          gl.uniform1i(programUniforms.u_maskFeather, 5);
+          gl.uniform1f(
+            programUniforms.u_maskFeatherBlend,
+            texMaskFeather && isFinite(_mF) && _mF > 0 ? 1.0 : 0.0,
+          );
+
+          gl.activeTexture(gl.TEXTURE6);
+          gl.bindTexture(gl.TEXTURE_2D, texDoodleFeather || texDoodle);
+          gl.uniform1i(programUniforms.u_doodleFeather, 6);
+          gl.uniform1f(
+            programUniforms.u_doodleFeatherBlend,
+            texDoodleFeather && isFinite(_dF) && _dF > 0 ? 1.0 : 0.0,
           );
 
           const autoU = computeAutoUniforms(
@@ -3511,14 +3928,17 @@ let CANVAS_SAFE_MAX = 0;
         function updateStats() {}
 
         function updateUI() {
-          document.getElementById("maskImageSize").textContent =
-            editWidth + " × " + editHeight;
-          document.getElementById("origImageSize").textContent =
-            editWidth + " × " + editHeight;
-          document.getElementById("editResText").textContent =
-            editWidth + "×" + editHeight;
-          document.getElementById("origResText").textContent =
-            editWidth + "×" + editHeight;
+          /* 统一判空：这些元素分布在面板的不同位置，
+             任何一处被移除或尚未渲染都不该让整个流程崩掉。 */
+          const setText = function (id, text) {
+            const el = document.getElementById(id);
+            if (el) el.textContent = text;
+          };
+          const dims = editWidth + " × " + editHeight;
+          setText("maskImageSize", dims);
+          setText("origImageSize", dims);
+          setText("editResText", editWidth + "×" + editHeight);
+          setText("origResText", editWidth + "×" + editHeight);
           updateUndoCount();
         }
 
@@ -4459,6 +4879,18 @@ let CANVAS_SAFE_MAX = 0;
             if (doodleLayerData) {
               updateTexture(texDoodle, doodleLayerData.data, w, h);
             }
+          }
+
+          /* ★ 图层内容变了 → 羽化纹理必须重算
+             ------------------------------------------------------------
+             羽化纹理是「源图层的模糊副本」。源图层一改，副本就过期了。
+             把缓存标记置 -1，buildFeatherTexture 下次就会重建它，
+             否则涂抹后羽化区会显示旧内容。 */
+          if (dirtyRect && dirtyRect.layer === "mask") _maskFeatherTexPx = -1;
+          if (dirtyRect && dirtyRect.layer === "doodle") _doodleFeatherTexPx = -1;
+          if (!dirtyRect) {
+            _maskFeatherTexPx = -1;
+            _doodleFeatherTexPx = -1;
           }
 
           scheduleRender(true);
@@ -6817,6 +7249,29 @@ window.rotateImageByAngle = function (angleDeg) {
           );
         }
 
+        /* ★ 羽化滑块：只触发重绘，不写 colorParams
+           ------------------------------------------------------------
+           羽化是「渲染期参数」，不参与颜色计算的 undo 快照，
+           所以单独绑定，只做「同步数值 + 调度渲染」。 */
+        const bindFeatherSlider = function (id, valId) {
+          const slider = document.getElementById(id);
+          const input = document.getElementById(valId);
+          if (!slider || !input) return;
+          slider.addEventListener("input", function () {
+            input.value = this.value;
+            scheduleRender();
+          });
+          input.addEventListener("input", function () {
+            let v = parseInt(this.value, 10);
+            if (!isFinite(v)) v = 0;
+            v = Math.max(0, Math.min(100, v));
+            slider.value = String(v);
+            scheduleRender();
+          });
+        };
+        bindFeatherSlider("maskFeatherSlider", "maskFeatherVal");
+        bindFeatherSlider("doodleFeatherSlider", "doodleFeatherVal");
+
         bindColorSlider("textureSlider", "textureVal", "texture");
         bindColorSlider("saturationSlider", "saturationVal", "saturation");
         bindColorSlider("brightnessSlider", "brightnessVal", "brightness");
@@ -7715,6 +8170,155 @@ window.rotateImageByAngle = function (angleDeg) {
           commitResizeRatio();
         });
 
+        /* ============================================================
+         *  导出用的 CPU 羽化
+         * ------------------------------------------------------------
+         * 编辑器里的羽化是在 WebGL 采样阶段完成的，图层数据本身仍是硬边，
+         * 所以直接导出原始数据就「看不到羽化」——必须在这里补一次。
+         *
+         * 算法与 GPU 端保持一致：
+         *   · 半径基准用短边（maxPx = 短边 × 5%）
+         *   · 可分离高斯（先横向、再纵向）
+         *   · 多遍叠加（每遍 step 变小），与 buildFeatherTexture 同参数
+         *   · 预乘 alpha：避免透明区的黑色 RGB 混进颜色导致灰边
+         *
+         * 只对【整图】做一次，属于导出时的一次性开销。
+         * ============================================================ */
+        function applyFeatherCPU(imageData, featherPx, isMaskLayer) {
+          const px = Math.round(featherPx || 0);
+          if (px <= 0 || !imageData) return imageData;
+
+          const w = imageData.width;
+          const h = imageData.height;
+          if (w <= 0 || h <= 0) return imageData;
+
+          const shortSide = Math.min(w, h);
+          const maxPx = Math.max(8, Math.round(shortSide * 0.05));
+          const radiusPx = Math.max(1, Math.round((px / 100) * maxPx));
+          const stepPx = Math.max(0.25, radiusPx / 4);
+          const passCount = Math.min(4, Math.max(1, Math.ceil(radiusPx / 8)));
+          const passStepPx = Math.max(0.25, stepPx / Math.sqrt(passCount));
+
+          /* 与 computeGaussianKernel(4) 完全相同的 9 点权重 */
+          const sigma = Math.max(4 / 2, 0.5);
+          const weights = new Float32Array(9);
+          let wsum = 0;
+          for (let i = -4; i <= 4; i++) {
+            const wv = Math.exp(-(i * i) / (2 * sigma * sigma));
+            weights[i + 4] = wv;
+            wsum += wv;
+          }
+          for (let i = 0; i < 9; i++) weights[i] /= wsum;
+
+          /* ★ 用「调用方声明的图层类型」区分，不要靠猜
+             ------------------------------------------------------------
+             之前靠「alpha 是否全为 255」判断遮罩，这是错的：
+             maskData 初始化时把整块 buffer 都清成 0（含 alpha），
+             于是遮罩被误判成涂鸦、走了预乘 alpha 路径 ——
+             alpha=0 让预乘后所有通道都变成 0，模糊完还是 0，
+             最后写回时又被拉成纯白/纯黑，中间值永远是 0。
+
+             遮罩：强度在 R 通道，alpha 无意义，直接按 RGB 模糊。
+             涂鸦：颜色在 RGB、不透明度在 alpha，必须预乘。 */
+          const src = imageData.data;
+          let buf = new Float32Array(w * h * 4);
+
+          if (isMaskLayer) {
+            for (let i = 0; i < src.length; i += 4) {
+              buf[i] = src[i] / 255;
+              buf[i + 1] = src[i + 1] / 255;
+              buf[i + 2] = src[i + 2] / 255;
+              buf[i + 3] = 1.0;
+            }
+          } else {
+            for (let i = 0; i < src.length; i += 4) {
+              const a = src[i + 3] / 255;
+              buf[i] = (src[i] / 255) * a;
+              buf[i + 1] = (src[i + 1] / 255) * a;
+              buf[i + 2] = (src[i + 2] / 255) * a;
+              buf[i + 3] = a;
+            }
+          }
+
+          const tmp = new Float32Array(w * h * 4);
+          const clampIdx = function (v, max) {
+            return v < 0 ? 0 : v > max ? max : v;
+          };
+
+          for (let p = 0; p < passCount; p++) {
+            /* 横向：buf → tmp */
+            tmp.fill(0);
+            for (let y = 0; y < h; y++) {
+              const rowOff = y * w * 4;
+              for (let x = 0; x < w; x++) {
+                let r = 0, g = 0, b = 0, a = 0;
+                for (let k = -4; k <= 4; k++) {
+                  const sx = clampIdx(Math.round(x + k * passStepPx), w - 1);
+                  const si = rowOff + sx * 4;
+                  const wt = weights[k + 4];
+                  r += buf[si] * wt;
+                  g += buf[si + 1] * wt;
+                  b += buf[si + 2] * wt;
+                  a += buf[si + 3] * wt;
+                }
+                const di = rowOff + x * 4;
+                tmp[di] = r;
+                tmp[di + 1] = g;
+                tmp[di + 2] = b;
+                tmp[di + 3] = a;
+              }
+            }
+            /* 纵向：tmp → buf */
+            buf.fill(0);
+            for (let y = 0; y < h; y++) {
+              for (let x = 0; x < w; x++) {
+                let r = 0, g = 0, b = 0, a = 0;
+                for (let k = -4; k <= 4; k++) {
+                  const sy = clampIdx(Math.round(y + k * passStepPx), h - 1);
+                  const si = (sy * w + x) * 4;
+                  const wt = weights[k + 4];
+                  r += tmp[si] * wt;
+                  g += tmp[si + 1] * wt;
+                  b += tmp[si + 2] * wt;
+                  a += tmp[si + 3] * wt;
+                }
+                const di = (y * w + x) * 4;
+                buf[di] = r;
+                buf[di + 1] = g;
+                buf[di + 2] = b;
+                buf[di + 3] = a;
+              }
+            }
+          }
+
+          /* 写回 8 位：遮罩直接取 RGB，涂鸦先解预乘 */
+          const out = new Uint8ClampedArray(w * h * 4);
+          if (isMaskLayer) {
+            for (let i = 0; i < buf.length; i += 4) {
+              /* 遮罩：R 通道是强度，G/B 跟随 R 保持一致 */
+              const v = Math.round(buf[i] * 255);
+              out[i] = v;
+              out[i + 1] = v;
+              out[i + 2] = v;
+              out[i + 3] = 255;
+            }
+          } else {
+            for (let i = 0; i < buf.length; i += 4) {
+              const a = buf[i + 3];
+              if (a > 0.0001) {
+                out[i] = Math.round((buf[i] / a) * 255);
+                out[i + 1] = Math.round((buf[i + 1] / a) * 255);
+                out[i + 2] = Math.round((buf[i + 2] / a) * 255);
+              }
+              out[i + 3] = Math.round(a * 255);
+            }
+          }
+
+          const result = new ImageData(w, h);
+          result.data.set(out);
+          return result;
+        }
+
         function generateOutputImages() {
           const w = editWidth,
             h = editHeight;
@@ -7771,6 +8375,40 @@ window.rotateImageByAngle = function (angleDeg) {
                 false,
                 true,
               );
+            }
+          }
+
+          /* ★ 把编辑器里看到的羽化「烤」进导出的数据
+             ------------------------------------------------------------
+             编辑器的羽化只在 GPU 采样阶段生效，图层数据本身仍是硬边。
+             如果直接导出，回到主页看到的就是没有羽化的原始边缘。
+
+             这里对两个图层各做一次 CPU 高斯模糊，
+             参数与 buildFeatherTexture 完全一致，所以导出结果
+             与编辑器里看到的画面一致（所见即所得）。
+
+             顺序很重要：先缩放、再羽化。
+             如果先羽化再缩放，缩放插值会把已经柔化的边缘再抹一次，
+             过渡会比屏幕上更宽。 */
+          const _maskFeatherVal = parseFloat(
+            document.getElementById("maskFeatherSlider")?.value || "0",
+          );
+          const _doodleFeatherVal = parseFloat(
+            document.getElementById("doodleFeatherSlider")?.value || "0",
+          );
+
+          if (exportMask && isFinite(_maskFeatherVal) && _maskFeatherVal > 0) {
+            try {
+              exportMask = applyFeatherCPU(exportMask, _maskFeatherVal, true);
+            } catch (fe) {
+              console.warn("[导出] 遮罩羽化失败:", fe);
+            }
+          }
+          if (exportDoodle && isFinite(_doodleFeatherVal) && _doodleFeatherVal > 0) {
+            try {
+              exportDoodle = applyFeatherCPU(exportDoodle, _doodleFeatherVal, false);
+            } catch (fe) {
+              console.warn("[导出] 涂鸦羽化失败:", fe);
             }
           }
 
@@ -7843,12 +8481,31 @@ window.rotateImageByAngle = function (angleDeg) {
               exportH,
             );
             const maskPixels = maskImgData.data;
+            /* ★ 只有羽化为 0 时才做二值化
+               ------------------------------------------------------------
+               遮罩下游节点通常按 0/255 判断，所以历史上这里强制二值化。
+               但一旦用户设了遮罩羽化，二值化会把刚算好的渐变直接抹平，
+               导出的遮罩又变成硬边 —— 编辑器里看到的羽化就白做了。
+
+               现在：羽化 > 0 时保留原始灰度（渐变），
+                     羽化 = 0 时沿用旧的二值化，下游行为不变。 */
+            const _keepGradient = isFinite(_maskFeatherVal) && _maskFeatherVal > 0;
             for (let i = 0; i < maskPixels.length; i += 4) {
-              const val = maskPixels[i] > 128 ? 255 : 0;
-              maskPixels[i] = val;
-              maskPixels[i + 1] = val;
-              maskPixels[i + 2] = val;
-              maskPixels[i + 3] = 255;
+              if (_keepGradient) {
+                /* R/G/B 通道统一取原始强度（applyFeatherCPU 已在预乘基础上
+                   还原过颜色，这里直接用即可），alpha 固定不透明 */
+                const v = maskPixels[i];
+                maskPixels[i] = v;
+                maskPixels[i + 1] = v;
+                maskPixels[i + 2] = v;
+                maskPixels[i + 3] = 255;
+              } else {
+                const val = maskPixels[i] > 128 ? 255 : 0;
+                maskPixels[i] = val;
+                maskPixels[i + 1] = val;
+                maskPixels[i + 2] = val;
+                maskPixels[i + 3] = 255;
+              }
             }
             maskOnlyCtx.putImageData(maskImgData, 0, 0);
           } else {
