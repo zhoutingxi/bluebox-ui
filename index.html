@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>BLUEBOX ComfyUI 图像生成链路系统 V1.0</title>
+<title>BLUEBOX ComfyUI 图像生成链路系统 V0.1</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%230096ff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 2.5 L20.5 7.5 L12 12.5 L3.5 7.5 Z'/%3E%3Cpath d='M3.5 8.5 L12 13.5 L12 22 L3.5 17 Z'/%3E%3Cpath d='M20.5 8.5 L12 13.5 L12 22 L20.5 17 Z'/%3E%3C/svg%3E">
 <!-- 图标来自 Lucide (https://lucide.dev)，MIT License -->
 <style>
@@ -1087,12 +1087,41 @@ body.pro-mode .gallery-item.active.multi-selected {
 }
 
 /* 参考图格子作为放置目标时的高亮 */
+/* ★ 拖动悬停的目标格：强高亮
+   ------------------------------------------------------------
+   原来只有 1px 边框 + 淡背景，在缩略图（图片铺满整格）上几乎看不出来——
+   图片会把边框和背景色全挡住，用户只看到「源格变暗」，feel 不到落点在哪。
+   现在加粗到 3px 内描边（inset，画在图片之上）+ 整格蓝色蒙层
+   + 明显的外发光，隔着图片也能清楚看到。 */
 .gallery-ref-cell.drop-target {
   border-color: var(--accent-color) !important;
   border-style: solid !important;
-  border-width: 1px !important;
-  box-shadow: 0 0 0 3px rgba(var(--accent-rgb, 78, 155, 239), 0.45) !important;
-  background: rgba(var(--accent-rgb, 78, 155, 239), 0.12) !important;
+  border-width: 3px !important;
+  box-shadow:
+    0 0 0 3px rgba(var(--accent-rgb, 78, 155, 239), 0.85),
+    0 0 18px rgba(var(--accent-rgb, 78, 155, 239), 0.7) !important;
+  background: rgba(var(--accent-rgb, 78, 155, 239), 0.25) !important;
+  transform: scale(1.04);
+  z-index: 5;
+  transition: transform .12s ease, box-shadow .12s ease;
+}
+/* 目标格的图片也压暗一点，让蓝色蒙层显出来 */
+.gallery-ref-cell.drop-target .gallery-ref-media {
+  opacity: 0.55;
+  transition: opacity .12s ease;
+}
+
+/* ★ 正在被拖动的格子：半透明，让用户知道「它正在被移走」 */
+.gallery-ref-cell.is-dragging {
+  opacity: 0.4;
+}
+
+/* 有图的格子可拖动，给一个抓取光标提示 */
+.gallery-ref-cell.has-media {
+  cursor: grab;
+}
+.gallery-ref-cell.has-media:active {
+  cursor: grabbing;
 }
 
 .gallery-ref-cell {
@@ -1179,7 +1208,19 @@ body.pro-mode .gallery-item.active.multi-selected {
   height: 100%;
   object-fit: contain;
   display: block;
-  background: #000;
+  /* ★ 用半透明黑而不是纯黑
+     ------------------------------------------------------------
+     图片是长方形、格子是正方形时，object-fit:contain 会在两侧
+     留下「空白区」，这块区域填的是 background。
+     纯黑 #000 和图片内容形成生硬的矩形边界，看起来像图片被裁掉一块；
+     改成半透明后，能透出格子底色，过渡自然，也更容易看出
+     「这是留白，不是图片的一部分」。 */
+  background: rgba(0, 0, 0, 0.35);
+  /* 媒体元素不参与原生拖拽（改由格子的鼠标事件驱动）。
+     注意不能设 pointer-events:none —— 那样 mousedown 会落到格子外层，
+     我们的拖拽判定就收不到起点了。 */
+  -webkit-user-drag: none;
+  user-select: none;
 }
 
 /* 空槽位：虚线框 + 淡底，一眼看出「这里还没设」
@@ -1212,57 +1253,175 @@ body.pro-mode .gallery-item.active.multi-selected {
   position: absolute;
   right: var(--ref-num-inset, 4px);
   bottom: var(--ref-num-inset, 4px);
-  width: var(--ref-num-size, 20px);
-  height: var(--ref-num-size, 20px);
-  border-radius: 2px;
-  background: rgba(239, 68, 68, 0.92);
+  /* ★ 尺寸与右上角扫帚按钮完全一致（44px）
+     ------------------------------------------------------------
+     两个角标一左一右、功能不同（扫帚=清除，编号=标识），
+     尺寸不一时视觉重心会偏向较大的一方。
+     统一成 44px 后，格子四角的留白节奏一致，也更方便对准。
+
+     不再跟随 --ref-num-size 缩放：
+     编号只是「第几格」的标识，固定尺寸比随格子缩放更稳定，
+     小格子里也不会缩到看不清。 */
+  width: 44px;
+  height: 44px;
+  border-radius: 8px;
+  background: rgba(var(--accent-rgb, 78, 155, 239), 0.92);
   color: #fff;
-  /* 字号取方块高度的 55%，上下限保证可读：最小 9px，最大 20px */
-  font-size: clamp(9px, calc(var(--ref-num-size, 20px) * 0.55), 20px);
+  font-size: 20px;
   font-weight: 700;
-  line-height: var(--ref-num-size, 20px);
+  line-height: 44px;
   text-align: center;
+  /* ★ 编号只是标识，不承担任何交互
+     ------------------------------------------------------------
+     之前它可点击（用来设锚定格），所以设了 pointer-events:auto、
+     手型光标、悬停放大，还叠了一层扩大命中区的伪元素。
+     锚定机制移除后，这些全都不再需要：
+     点编号应当和点格子一样（打开大图），而不是被它截走。 */
   pointer-events: none;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+  cursor: default;
+  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.5);
   z-index: 2;
-  overflow: hidden;
+  user-select: none;
 }
-/* 空槽位的数字淡一点，避免和已设置项抢注意力 */
+
+/* 空槽位的数字淡一点，避免和已设置项抢注意力
+   ★ 这条必须写在「锚定」规则【之前】：
+     CSS 同优先级下后写的赢，之前它写在锚定规则后面，
+     于是空槽即使被锚定也仍是灰色 —— 橙色被灰色覆盖了。 */
 .gallery-ref-cell.is-empty .gallery-ref-num {
   background: rgba(150, 150, 150, 0.55);
 }
 
-/* ============================================================
-   框 1（主参考图）的编号：比其它框更大、带描边
+/* ★ 第 1 格不再单独放大
    ------------------------------------------------------------
-   主参考图和普通参考图在语义上完全不同（它是「当前选中的图」），
-   编号做得一样大用户根本分不清哪个是主图。
-   这里把它放大到 1.5 倍、加白色描边，
-   无论该框是「已设置」还是「空槽（灰色）」都生效 ——
-   空槽时也要能一眼看出这个位置是主参考图位。
-   ============================================================ */
+   原设计里第 1 格（主参考图）刻意做得更大，
+   但现在参考位由「橙色锚定」决定，第 1 格已经没有任何特殊地位，
+   尺寸上再放大反而会误导用户「它不一样」。
+   所以所有格子的编号尺寸完全一致，只有【锚定态】才放大 ——
+   让视觉层级简化成两层：锚定格 / 其他格。 */
 .gallery-ref-num.is-main-num {
-  /* 尺寸在 layoutRefGrid 里按格子算好后写在变量上，
-     这里用 calc 放大 1.5 倍，并保证最小 24px */
-  width: max(24px, calc(var(--ref-num-size, 20px) * 1.5));
-  height: max(24px, calc(var(--ref-num-size, 20px) * 1.5));
-  line-height: max(24px, calc(var(--ref-num-size, 20px) * 1.5));
-  font-size: clamp(12px, calc(var(--ref-num-size, 20px) * 0.8), 28px);
-  font-weight: 800;
-  border-radius: 4px;
-  /* 白色描边：不论红底还是灰底都能和背景分开 */
-  box-shadow:
-    0 0 0 2px rgba(255, 255, 255, 0.95),
-    0 2px 8px rgba(0, 0, 0, 0.55);
-  z-index: 3;
-  /* 描边会让位置视觉上偏移，微调回来 */
-  right: max(3px, calc(var(--ref-num-inset, 4px) - 1px));
-  bottom: max(3px, calc(var(--ref-num-inset, 4px) - 1px));
+  /* 与其它格子完全相同，保留类名仅为兼容既有渲染代码 */
+  border-radius: 2px;
 }
-/* 空槽时的灰色版也带同样的白色描边 */
-.gallery-ref-cell.is-empty .gallery-ref-num.is-main-num {
-  background: rgba(160, 160, 160, 0.85);
+
+/* ============================================================
+   参考图格子右上角的清除按钮
+   ------------------------------------------------------------
+   点击 = 取消该格的参考图身份（等效右键菜单里的「取消第 N 参考图」），
+   只解除这一格的绑定，不会从图库删除。
+   ------------------------------------------------------------
+   为什么放右上角：右下角已经被编号方块占用，
+   左上角在缩略图里常是主体内容，右上角冲突最少。
+   平时半透明（不抢缩略图的视觉重心），悬停时变实心红。 */
+.gallery-ref-cell .ref-cell-clear {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  /* ★ 尺寸放大一倍：22px → 44px
+     ------------------------------------------------------------
+     原来 22px 的按钮在高分屏上很难点准，经常点到缩略图、
+     误触发「打开大图」。放大到 44px 后目标明确，也更容易命中。
+     图标本体同步放大（14px → 28px），保持视觉比例。 */
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 8px;
+  /* ★ 底色跟随强调色（原来是固定黑色半透明）
+     ------------------------------------------------------------
+     黑白灰是中性色，放在图上会和任何画面混在一起；
+     换成强调色的半透明后，角标一眼可辨，也和应用主色统一。 */
+  background: rgba(var(--accent-rgb, 78, 155, 239), 0.55);
+  color: rgba(255, 255, 255, 0.92);
+  cursor: pointer;
+  /* 必须高于缩略图与编号方块，否则点不到 */
+  z-index: 7;
+  opacity: 0.72;
+  transition: background .15s, opacity .15s, transform .15s;
+  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.5);
+}
+/* 命中区再向外扩 4px：实际可点约 52px 见方 */
+.gallery-ref-cell .ref-cell-clear::before {
+  content: '';
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  bottom: -4px;
+  left: -4px;
+}
+.gallery-ref-cell .ref-cell-clear:hover {
+  background: rgba(var(--accent-rgb, 78, 155, 239), 0.95);
   color: #fff;
+  opacity: 1;
+  transform: scale(1.08);
+}
+.gallery-ref-cell .ref-cell-clear:active {
+  transform: scale(0.96);
+}
+.gallery-ref-cell .ref-cell-clear svg {
+  /* 与按钮同步放大一倍：14px → 28px */
+  width: 28px;
+  height: 28px;
+  stroke: currentColor;
+  /* 扫帚有 4 条路径，线条偏密；放大后线宽也相应调大一点，
+     2.2 在 28px 下结构清楚而不糊 */
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  fill: none;
+  pointer-events: none;
+}
+
+/* ★ 单图预览区的清除按钮
+   ------------------------------------------------------------
+   位置和多框模式格子上的 ✕ 保持一致（右上角），
+   让「清除当前参考图」这个操作在两个模式下位置相同，
+   用户不需要重新找按钮。
+   平时半透明，悬停变实心红。 */
+.gallery-preview-area .preview-clear-btn {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 5px;
+  background: rgba(0, 0, 0, 0.55);
+  color: rgba(255, 255, 255, 0.92);
+  cursor: pointer;
+  /* 高于图片与标题浮层 */
+  z-index: 8;
+  opacity: 0.72;
+  transition: background .15s, opacity .15s, transform .15s;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+}
+.gallery-preview-area .preview-clear-btn:hover {
+  background: rgba(var(--accent-rgb, 78, 155, 239), 0.95);
+  color: #fff;
+  opacity: 1;
+  transform: scale(1.08);
+}
+.gallery-preview-area .preview-clear-btn:active {
+  transform: scale(0.96);
+}
+.gallery-preview-area .preview-clear-btn svg {
+  /* 扫帚有 4 条路径，比 ✕ 密；
+     线宽按小尺寸可辨性调到 1.9（与格子里的清除按钮保持一致）。 */
+  width: 15px;
+  height: 15px;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  fill: none;
+  pointer-events: none;
 }
 
 /* 超出工作流所需的参考图提示 */
@@ -2992,7 +3151,7 @@ body.pro-mode .workflow-list-container .workflow-item.active .wf-del {
    原来 slot2 红、slot3 紫，超过 3 张后颜色不够用，
    统一红色能保证新增的 4~10 号视觉一致。 */
 .gallery-item .source-overlay[class*="source-slot-"] {
-  background: rgba(239, 68, 68, 0.42);
+  background: rgba(var(--accent-rgb, 78, 155, 239), 0.42);
 }
 
 /* ★ 多参考图编号容器：左上角并排显示
@@ -3010,28 +3169,50 @@ body.pro-mode .workflow-list-container .workflow-item.active .wf-del {
   box-shadow: none;
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
-  /* 继承原徽标的定位 */
+  /* ★ 移到右下角，与左侧参考格的编号位置保持一致
+     ------------------------------------------------------------
+     原来在左上角：格子里的编号在右下角，图库缩略图却在左上角，
+     同一张图在两处的位置不一致，视觉上要来回找。
+     统一到右下角后，「编号在右下」成为固定认知。
+     右上角是删除按钮（✕），右下方正好空着，不会冲突。 */
   position: absolute;
-  top: 4px;
-  left: 4px;
+  /* ★ 必须显式把 top / left 置回 auto
+     ------------------------------------------------------------
+     下面还有一条 #contextMenu 之外的通用规则
+         .gallery-item .source-badge { top: 4px; left: 4px; }
+     它和本条不是「同名属性」，所以优先级高也不能把它抵消：
+     浏览器会同时收到 top:4px 和 bottom:4px，
+     在绝对定位里同时指定上下边距 → 元素被拉伸/贴在上下之间，
+     表现就是「标识跑到右边腰部」而不是右下角。
+     这里显式声明 top:auto; left:auto，只保留右下角定位。 */
+  top: auto;
+  left: auto;
+  bottom: 4px;
+  right: 4px;
   z-index: 6;
   pointer-events: none;
   max-width: calc(100% - 8px);
-  /* 内容整体下移一点，给放大后的 1 号块留出上沿空间 */
   align-items: center;
+  /* 换行时往右对齐，保持贴边 */
+  justify-content: flex-end;
 }
-/* 组内每个数字：普通参考图 */
+/* 组内每个数字：普通参考图
+   ★ 尺寸 20px → 26px，字号 13px → 16px
+   ------------------------------------------------------------
+   原来 20px 的数字在小缩略图上偏小，和格子里 44px 的编号相比
+   更显得两处标识不在同一量级。适当放大后，图库和预览区
+   「右下角红色数字」的辨识度更一致。 */
 .gallery-item .source-badge.slot-badge-group .slot-chip {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 20px;
-  height: 20px;
-  padding: 0 5px;
-  border-radius: 4px;
-  background: rgba(239, 68, 68, 0.95);
+  min-width: 26px;
+  height: 26px;
+  padding: 0 7px;
+  border-radius: 5px;
+  background: rgba(var(--accent-rgb, 78, 155, 239), 0.95);
   color: #fff;
-  font-size: 13px;
+  font-size: 16px;
   font-weight: 700;
   line-height: 1;
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.4);
@@ -3043,22 +3224,14 @@ body.pro-mode .workflow-list-container .workflow-item.active .wf-del {
    尺寸从 20px 提到 26px、字号从 13px 提到 17px，
    并加一圈白色描边 + 更深阴影，和普通编号形成清晰的层级差。
    用 flex-shrink:0 保证在小缩略图里也不会被挤压变形。 */
-.gallery-item .source-badge.slot-badge-group .slot-chip.is-main {
-  min-width: 26px;
-  height: 26px;
-  padding: 0 7px;
-  border-radius: 5px;
-  font-size: 17px;
-  font-weight: 800;
-  background: rgba(239, 68, 68, 1);
-  box-shadow:
-    0 0 0 2px rgba(255, 255, 255, 0.92),
-    0 2px 8px rgba(0, 0, 0, 0.55);
-  /* 摆正垂直基线：白描边会让它视觉上偏高，微调 1px */
-  margin-top: -1px;
-  margin-bottom: -1px;
-  z-index: 1;
-}
+/* ★ 当前被点选的图：整组编号放大 + 白色描边
+   ------------------------------------------------------------
+   原先这套「大号 + 描边」是给编号 1（主参考图）的，
+   但第一参考图现在没有特殊地位，视觉重心应该跟着
+   「鼠标当前点选了谁」走 —— 它正好对应左侧橙色锚定格装的内容。
+   用 .is-current 挂在编号组上，组内所有数字一起放大，
+   保证同一张图占多个参考位时（如 2、3）两个数字视觉一致。 */
+
 
 .gallery-item .source-badge {
   position: absolute;
@@ -3090,7 +3263,7 @@ body.pro-mode .workflow-list-container .workflow-item.active .wf-del {
    缩略图往往只有 108px 宽，小字在这个尺寸下很难辨认。
    同时把胶囊稍微放大，避免 15px 数字挤在 20px 高度里显得局促。 */
 .gallery-item .source-badge.badge-slot {
-  background: rgba(239, 68, 68, 0.92);
+  background: rgba(var(--accent-rgb, 78, 155, 239), 0.92);
   font-size: 15px;
   font-weight: 700;
   padding: 2px 9px;
@@ -4414,6 +4587,20 @@ body.pro-mode .comfyui-params-btn#stopExecutionBtn {
           🖼️ 点击下方图库选择图片<br><span class="placeholder-sub">或点击此处从电脑导入</span>
         </div>
         <img id="galleryPreviewImg" style="display:none;" alt="图库预览">
+        <!-- ★ 单图模式的清除按钮：点击 = 取消该图点选（鼠标不再选中任何图）
+             与多框模式下格子右上角的清除按钮语义一致，只是这里作用于「当前唯一显示的那张图」。
+             有图时才显示；空白态（无参考图/文生图未选中）不显示。
+             ★ 图标用扫帚而非 ✕：图库缩略图右下角的 ✕ 是「从图库删除」，
+               这里的动作只是取消选中、图仍在，用 ✕ 会被误解成删除。 -->
+        <button type="button" class="preview-clear-btn" id="galleryPreviewClearBtn"
+                title="取消选中（不会从图库删除）" style="display:none;">
+          <svg viewBox="0 0 24 24">
+            <path d="M13.5 10.5 22 2"/>
+            <path d="M14.734 13.841a2 2 0 00-.314-2.42L12.58 9.58a2 2 0 00-2.421-.314l-7.657 4.461A1 1 0 002.3 15.3l6.403 6.403a1 1 0 001.571-.204z"/>
+            <path d="m5 18 2-2"/>
+            <path d="m7.699 10.7 5.602 5.601"/>
+          </svg>
+        </button>
       </div>
      <div class="gallery-preview-actions"> 
        <button class="btn btn-primary" id="galleryPreviewCompareBtn" onclick="compareGalleryPreviewImage()" disabled>
@@ -4725,12 +4912,6 @@ body.pro-mode .comfyui-params-btn#stopExecutionBtn {
   </div>
 </div>
 
-<!-- ===== 右键菜单 ===== -->
-<div id="contextMenu">
-  <!-- ★ 参考图菜单项由脚本动态生成（slot2 ~ slot10），
-       避免手写 9 条容易漏改；颜色统一红色，靠编号区分 -->
-  <div id="contextSlotItems"></div>
-</div>
 <div id="nodeContextMenu">
   <div class="menu-item" data-action="hide" title="隐藏该节点"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-eye-dashed preview-icon"><path d="M13.054 18.946a11 11 0 0 1-2.11 0"/><path d="M13.054 5.054a11 11 0 0 0-2.11-.001"/><path d="M17.072 6.274a11 11 0 0 1 1.753 1.173"/><path d="M18.825 16.552a11 11 0 0 1-1.753 1.174"/><path d="M2.514 13.303a11 11 0 0 1-.452-.954 1 1 0 0 1 0-.697 11 11 0 0 1 .45-.955"/><path d="M21.485 10.697a11 11 0 0 1 .453.955 1 1 0 0 1 0 .697 11 11 0 0 1-.453.954"/><path d="M5.173 7.448a11 11 0 0 1 1.753-1.174"/><path d="M6.926 17.726a11 11 0 0 1-1.753-1.174"/><circle cx="12" cy="12" r="3"/></svg>隐藏</div>
   <div class="menu-item" data-action="keep-only" title="隐藏其他节点"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-eye preview-icon"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/></svg>保留</div>
@@ -4839,79 +5020,70 @@ function clearSlotFromAll(n) {
 }
 
 /* ============================================================
- *  局部刷新：只更新「槽位 1」对应的两个格子
+ *  局部刷新：重画图库缩略图的参考位标记
  * ------------------------------------------------------------
- * 背景：
- *   缩略图左上角的红色编号是渲染时画进 DOM 的。
- *   用户点选另一张图后，galleryPreviewIndex 变了，
- *   但图库 DOM 没有重建，于是「1」还停在原来那张图上。
+ * 缩略图左上角的红色遮罩与编号是渲染时画进 DOM 的，
+ * 参考位变化后必须主动重画，否则旧标记会残留。
  *
- * 为什么不用 renderGallery()：
- *   它整块重建 DOM —— 几十上百个格子全部重来，
- *   会丢滚动位置、打断图片加载，代价太大，
- *   而这里只变了两个格子的角标。
- *
- * 做法：
- *   记下上一次的选中索引，把「旧选中」和「新选中」两个格子
- *   的徽标区域重画即可。多参考图模式下才需要（单图模式不画 1）。
+ * 只重画角标区域，不整块重建 DOM（后者会丢滚动位置、打断图片加载）。
+ * 标记只反映「这张图被放进了哪些参考格」，与鼠标点选无关。
  * ============================================================ */
-let _lastSlot1Index = -1;
 
 function refreshSlot1Badges() {
-    /* 单图模式不显示槽位 1，无需处理 */
+    /* 单图模式下不该出现任何参考图标记。
+       ★ 不能直接 return —— 从多图工作流切过来时，
+       缩略图上还挂着上一次渲染的红色遮罩和数字，必须主动清掉。 */
     if (typeof getRefSlotCount !== 'function') return;
-    if (getRefSlotCount() < 2) { _lastSlot1Index = -1; return; }
+    if (getRefSlotCount() < 2) {
+        if (typeof galleryList !== 'undefined' && galleryList) {
+            galleryList.querySelectorAll('.slot-badge-group').forEach(function (el) { el.remove(); });
+            galleryList.querySelectorAll('.source-overlay[class*="source-slot-"]').forEach(function (el) { el.remove(); });
+        }
+        return;
+    }
     if (typeof galleryList === 'undefined' || !galleryList) return;
 
-    const cur = galleryPreviewIndex;
-    if (cur === _lastSlot1Index) return;
-
-    const paint = function (idx) {
+    /* ★ 按「实际占用的参考位」重画，与鼠标点选无关
+       ------------------------------------------------------------
+       标记只反映一件事：这张图被放进了哪些参考格。
+       点选只影响图库的蓝色高亮框，不应产生任何红色标记。
+       所以这里直接扫一遍图库，把每张图的标记重画成它的真实状态。 */
+    const paintOne = function (idx) {
         const el = galleryList.querySelector('.gallery-item[data-index="' + idx + '"]');
         if (!el) return;
         const item = imageLibrary[idx];
         if (!item) return;
 
-        /* ---- 先把旧的参考图视觉清理干净 ----
-           包括编号组和红色遮罩。
-           之前只在「还有槽位」时补画遮罩，却从不移除，
-           导致某图失去槽位 1 后：
-             · 数字 1 消失了（组被重建）
-             · 红色遮罩却留在缩略图上（没有任何数字对应） */
+        /* 先清掉旧标记 */
         const oldGroup = el.querySelector('.slot-badge-group');
         if (oldGroup) oldGroup.remove();
         const oldOverlay = el.querySelector('.source-overlay[class*="source-slot-"]');
         if (oldOverlay) oldOverlay.remove();
 
-        const slots = getItemSlots(item);
-        const display = (idx === galleryPreviewIndex) ? [1, ...slots] : slots;
+        /* 与 renderGallery 保持一致：只显示当前工作流用得上的槽位
+           （切到格数更少的工作流时，超出范围的旧编号不该再出现） */
+        const _sc = (typeof getRefSlotCount === 'function') ? getRefSlotCount() : 0;
+        const slots = getItemSlots(item).filter(function (n) { return n <= _sc; });
+        /* 第 1 格：独立存储，不再看 galleryPreviewIndex */
+        if (window.refSlot1Item === item) slots.unshift(1);
+        if (slots.length === 0) return;
 
-        /* 没有任何槽位：清理完就结束（不再有红色遮罩） */
-        if (display.length === 0) return;
-
-        /* 有槽位：补回红色遮罩 + 编号组 */
         const ov = document.createElement('div');
-        ov.className = 'source-overlay source-slot-' + display[0];
+        ov.className = 'source-overlay source-slot-' + slots[0];
         el.appendChild(ov);
 
         const group = document.createElement('div');
         group.className = 'source-badge slot-badge-group';
-        display.forEach(function (num) {
+        slots.forEach(function (num) {
             const chip = document.createElement('span');
-            /* 槽位 1 = 主参考图，用更大的块区分 */
-            chip.className = (num === 1) ? 'slot-chip is-main' : 'slot-chip';
+            chip.className = 'slot-chip';
             chip.textContent = num;
             group.appendChild(chip);
         });
         el.appendChild(group);
     };
 
-    /* 旧选中：去掉它的 1（若仍有其它槽位，paint 会重画） */
-    if (_lastSlot1Index >= 0 && _lastSlot1Index !== cur) paint(_lastSlot1Index);
-    /* 新选中：加上 1 */
-    if (cur >= 0) paint(cur);
-
-    _lastSlot1Index = cur;
+    for (let i = 0; i < imageLibrary.length; i++) paintOne(i);
 }
 window.refreshSlot1Badges = refreshSlot1Badges;
 
@@ -5509,6 +5681,13 @@ let currentImageIndex = -1;
 const BATCH_BTN_ICON = '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-layers preview-icon"><path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/></svg>';
 const BATCH_RUNNING_ICON = '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-loader-circle preview-icon"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>';
 let galleryPreviewIndex = -1;   // 图库预览窗锁定的索引（独立于主视窗）
+
+/* ★ 多图工作流下「第 1 格」独立存储的图
+   ------------------------------------------------------------
+   以前第 1 格直接等于「预览窗当前选中的图」，于是鼠标点选任何图
+   都会连带改变第 1 格。现在它和其它格一样只由显式动作设置：
+   点空格导入 / 从图库拖入 / 点扫帚清除。 */
+window.refSlot1Item = null;
 const THUMBNAIL_SIZE = 256;
 const PREVIEW_SIZE = 1024;
 const COMPRESS_QUALITY = 0.85;
@@ -5556,255 +5735,6 @@ function _initColorInputs() {
     accentColor = document.getElementById('accentColor');
 }
 
-const contextMenu = document.getElementById('contextMenu');
-let contextMenuTargetIndex = -1;
-
-function showContextMenu(e, index) {
-    e.preventDefault();
-    contextMenuTargetIndex = index;
-
-    /* ★ 动态生成参考图菜单项（slot2 ~ slot10）
-       原来手写两条固定项，扩展到 9 条后手写容易漏改或编号错乱。
-       这里按顺序生成，并标出当前这张图已占用的编号。 */
-    const slotBox = document.getElementById('contextSlotItems');
-    if (slotBox) {
-        const cur = imageLibrary[index];
-        const curSlots = cur ? getItemSlots(cur) : [];
-        /* 已被其它图占用的编号，菜单里照样可点（点了会抢占），但加提示 */
-        const usedMap = {};
-        for (const img of imageLibrary) {
-            if (!img) continue;
-            getItemSlots(img).forEach((n) => {
-                if (img === cur) return;      // 自己占的不算「被别人占用」
-                usedMap[n] = img.name || '未命名';
-            });
-        }
-        let html = '';
-
-        /* ★ 第 1 参考图（主参考图）单独一条
-           ------------------------------------------------------------
-           槽位 1 与其他槽位本质不同：它不代表「某张图上的标记」，
-           而是「图库当前选中的那张图」。
-           所以：
-             · 设为第 1 参考图 = 选中这张图（galleryPreviewIndex 指向它）
-             · 取消第 1 参考图 = 取消选中（galleryPreviewIndex = -1）
-           判断依据也因此不同：不是看 item.slots，而是看它是不是当前预览项。
-
-           这一条在单图工作流下也照常提供 —— 它等价于「选中这张图」，
-           是通用操作；只是单图模式下选中图不画红色标记而已。 */
-        const isMainSlot = (index >= 0 && galleryPreviewIndex === index);
-        if (isMainSlot) {
-            html += '<div class="menu-item danger" data-action="unset-slot-1">'
-                + '<span class="color-dot cross">'
-                + '<svg viewBox="0 0 24 24"><path d="M6 6 L18 18"/><path d="M18 6 L6 18"/></svg>'
-                + '</span> 取消第 1 参考图（主参考图）'
-                + '</div>';
-        } else {
-            html += '<div class="menu-item" data-action="set-slot-1">'
-                + '<span class="color-dot red"></span> 设为第 1 参考图（主参考图）'
-                + '</div>';
-        }
-        html += '<div class="menu-divider"></div>';
-
-        for (let n = 2; n <= MAX_REF_SLOTS; n++) {
-            const isCur = curSlots.includes(n);
-            const usedBy = usedMap[n];
-            if (isCur) {
-                /* 本图已占用该编号 → 这一条变成「取消第 N 参考图」
-                   ------------------------------------------------------------
-                   改成逐项切换而不是在底部放一个「取消参考标记」：
-                   统一取消会把这张图的所有编号一起清掉，
-                   在参考图框里右键时根本分不清自己取消的是哪一个 →
-                   逐项取消，语义明确，也不会误伤其它槽位。
-                   图标用红叉而不是红点，让人一眼看出这是「移除」操作。 */
-                html += '<div class="menu-item danger" data-action="unset-slot-' + n + '">'
-                    + '<span class="color-dot cross">'
-                    + '<svg viewBox="0 0 24 24"><path d="M6 6 L18 18"/><path d="M18 6 L6 18"/></svg>'
-                    + '</span> 取消第 ' + n + ' 参考图'
-                    + '</div>';
-            } else {
-                html += '<div class="menu-item" data-action="set-slot-' + n + '">'
-                    + '<span class="color-dot red"></span> 设为第 ' + n + ' 参考图'
-                    + (usedBy ? ' <span style="opacity:.55">· 已占用</span>' : '')
-                    + '</div>';
-            }
-        }
-        slotBox.innerHTML = html;
-    }
-
-    /* ★ 先显示出来才能量尺寸
-       ------------------------------------------------------------
-       原实现用 children.length * 36 + 20 估算高度，
-       但参考图菜单项（slot2~slot10 共 9 条）是塞在
-       #contextSlotItems 这个容器里的子项，不属于 contextMenu 的直接子元素，
-       所以那条算式严重低估了真实高度 → 菜单贴着屏幕底部时会超出屏幕。
-
-       现在改为：
-         1. 先 display:block（此时才能测到真实尺寸）；
-         2. 用 getBoundingClientRect 读真实宽高；
-         3. 再按真实尺寸把位置夹回视口内。
-       这样无论菜单有多少项、屏幕多高，都不会被裁掉。 */
-    contextMenu.style.visibility = 'hidden';
-    contextMenu.style.display = 'block';
-
-    const rect = contextMenu.getBoundingClientRect();
-    const menuWidth = rect.width || 220;
-    const menuHeight = rect.height || 0;
-
-    const MARGIN = 8;          // 与屏幕边缘留的间隙
-    let x = e.clientX;
-    let y = e.clientY;
-
-    /* 右侧放不下就翻到鼠标左边，而不是硬挤到视口内（更符合直觉） */
-    if (x + menuWidth > window.innerWidth - MARGIN) {
-      x = e.clientX - menuWidth;
-    }
-    /* 下方放不下就翻到鼠标上方 */
-    if (y + menuHeight > window.innerHeight - MARGIN) {
-      y = e.clientY - menuHeight;
-    }
-
-    /* 翻过去仍然越界（屏幕比菜单还小）时，夹到视口内并允许内部滚动 */
-    if (x < MARGIN) x = MARGIN;
-    if (y < MARGIN) y = MARGIN;
-    if (x + menuWidth > window.innerWidth - MARGIN) {
-      x = Math.max(MARGIN, window.innerWidth - menuWidth - MARGIN);
-    }
-    if (y + menuHeight > window.innerHeight - MARGIN) {
-      y = Math.max(MARGIN, window.innerHeight - menuHeight - MARGIN);
-    }
-
-    /* ★ 兜底：菜单本身比可视高度还高时（小屏 / 参考图项多），
-       限制最大高度并允许内部滚动，保证每一项都点得到。
-       这里用 viewport 减去上下留白与当前 y 偏移来计算。 */
-    const availH = window.innerHeight - y - MARGIN;
-    if (menuHeight > availH) {
-      contextMenu.style.maxHeight = Math.max(120, availH) + 'px';
-      contextMenu.style.overflowY = 'auto';
-    } else {
-      contextMenu.style.maxHeight = '';
-      contextMenu.style.overflowY = '';
-    }
-
-    contextMenu.style.left = x + 'px';
-    contextMenu.style.top = y + 'px';
-    contextMenu.style.visibility = '';
-}
-
-function hideContextMenu() {
-    contextMenu.style.display = 'none';
-    contextMenuTargetIndex = -1;
-}
-
-contextMenu.addEventListener('click', function(e) {
-    const action = e.target.closest('.menu-item')?.dataset.action;
-    if (!action || contextMenuTargetIndex < 0) {
-        hideContextMenu();
-        return;
-    }
-
-    const idx = contextMenuTargetIndex;
-    const item = imageLibrary[idx];
-    if (!item) { hideContextMenu(); return; }
-
-    /* ★ 通用 slot 处理：支持 slot2 ~ slot10
-       原来只有 set-slot-2 / set-slot-3 两个分支，
-       现在按 data-action 里的编号动态处理，新增编号无需再改代码。 */
-    /* ============================================================
-     *  第 1 参考图（主参考图）= 图库当前选中的那张图
-     * ------------------------------------------------------------
-     * 它不写进 item.slots，只通过 galleryPreviewIndex 表达，
-     * 所以这两个动作直接操作「选中状态」而不是槽位数组。
-     * ============================================================ */
-
-    /* 设为第 1 参考图 → 选中这张图 */
-    if (action === 'set-slot-1') {
-        if (item) {
-            const idx = imageLibrary.indexOf(item);
-            if (idx >= 0) {
-                /* 复用 selectImage：它会设 galleryPreviewIndex、
-                   更新高亮、刷新预览窗，与本点击选中完全等价 */
-                if (typeof selectImage === 'function') {
-                    selectImage(idx);
-                } else {
-                    galleryPreviewIndex = idx;
-                    updateGalleryHighlight();
-                    refreshGalleryPreview();
-                }
-                appendSystemMsg('📌 已设为第 1 参考图（主参考图）：' + (item.name || ''));
-            }
-        }
-        hideContextMenu();
-        return;
-    }
-
-    /* 取消第 1 参考图 → 取消选中（等于点空白处） */
-    if (action === 'unset-slot-1') {
-        /* clearGallerySelection 是「点空白处」的完整实现：
-           清预览项 + 清多选，两套状态都收拾干净。
-           直接复用它，避免这里只清一半、留下残留高亮。 */
-        if (typeof clearGallerySelection === 'function') {
-            clearGallerySelection();
-        } else {
-            galleryPreviewIndex = -1;
-            updateGalleryHighlight();
-            refreshGalleryPreview();
-        }
-        appendSystemMsg('🧹 已取消第 1 参考图（主参考图）');
-        hideContextMenu();
-        return;
-    }
-
-    const slotMatch = action.match(/^set-slot-(\d+)$/);
-    if (slotMatch) {
-        const n = parseInt(slotMatch[1], 10);
-        if (n >= 2 && n <= MAX_REF_SLOTS) {
-            /* ★ 统一走 assignRefSlot：拖拽入框与右键菜单共用同一套逻辑，
-               多槽位的累加、抢占判定只需维护一处。
-               （assignRefSlot 内部已包含视频拦截） */
-            if (typeof assignRefSlot === 'function') {
-                assignRefSlot(item, n);
-            }
-        }
-        hideContextMenu();
-        return;
-    }
-
-    /* ★ 取消该图的某一个参考位（其它槽位保持不变）
-       ------------------------------------------------------------
-       替代原来的「取消参考标记」——那条会把这张图的所有编号一起清掉，
-       在参考图框里右键时根本分不清取消的是哪一个。
-       现在每个「设为第 N 参考图」在自己的编号上会变成「取消第 N 参考图」，
-       点哪条就只影响哪个编号。 */
-    const unsetMatch = action.match(/^unset-slot-(\d+)$/);
-    if (unsetMatch) {
-        const n = parseInt(unsetMatch[1], 10);
-        if (n >= 2 && n <= MAX_REF_SLOTS && item) {
-            const before = getItemSlots(item);
-            if (before.includes(n)) {
-                setItemSlots(item, before.filter(x => x !== n));
-                const left = getItemSlots(item);
-                appendSystemMsg('🧹 已取消 "' + (item.name || '')
-                    + '" 的第 ' + n + ' 参考图标记'
-                    + (left.length ? '（该图仍占用第 ' + left.join('、') + ' 参考图）' : ''));
-                renderGallery();
-                refreshGalleryPreview();
-            }
-        }
-        hideContextMenu();
-        return;
-    }
-
-    hideContextMenu();
-});
-
-document.addEventListener('click', function(e) {
-    if (!contextMenu.contains(e.target)) {
-        hideContextMenu();
-    }
-});
-
-document.addEventListener('scroll', hideContextMenu);
 
 const resizeHandle = document.getElementById('resizeHandle');
 const inputArea = document.getElementById('inputArea');
@@ -7213,28 +7143,24 @@ function initGalleryDeleteShortcut() {
 async function selectImage(index) {
   if (index < 0 || !imageLibrary[index]) return;
 
-  /* ★ 预览窗只跟随「鼠标点了谁」，与选中状态无关 */
-  galleryPreviewIndex = index;
-
-  /* ★ 普通点击 = 选中集合只保留这一张
+  /* ★ 普通点击 = 只做选中，不碰任何参考格
      ------------------------------------------------------------
-     选中状态只有一个数据源：_multiSelect.library。
-       普通点击 idx → 集合 = { idx }
-       Ctrl 点击 idx → 翻转 idx（在就删，不在就加）
-     框（is-selected）直接读这个集合，所以单选有框、
-     多选各张都有框、Ctrl 取消那一张框消失，一次改对，永远同步。
-     预览窗显示哪张由上面的 galleryPreviewIndex 决定，互不干扰。 */
+     多图模式下，参考格只受三种动作影响：
+       a) 点空格 → 打开文件目录导入
+       b) 从图库拖进去
+       c) 点扫帚清除
+     鼠标点选（含 Ctrl 多选）完全不作用于参考格，
+     这样两种模式的心智模型彻底分开，不再互相牵制。 */
   _multiSelect.library.clear();
   _multiSelect.snapshot.clear();
   _multiSelect.library.add(index);
   renderMultiSelectState();
-
-  /* 普通点击的这一格，成为之后 Shift 范围选择的起点 */
   window._gallerySelectAnchor = index;
 
+  galleryPreviewIndex = index;
   updateGalleryHighlight();
   refreshGalleryPreview();
-  
+
   if (moodModeActive) {
     setTimeout(() => { applyMoodMode(); }, 300);
   }
@@ -7549,6 +7475,7 @@ function toggleMultiSelect(which, index) {
   renderMultiSelectState();
   return set.has(index);
 }
+
 
 /** 取当前选中项的数组（已按原顺序排序） */
 function getMultiSelectedItems() {
@@ -7878,11 +7805,47 @@ function renderGallery() {
 
        为什么要判断模式：单图模式下「选中即主图」是理所当然的事，
        再套一层红色遮罩反而显得多余，也和图片原有的「生成/编辑」徽标冲突。 */
-    const _slots = getItemSlots(item);
     const _multiMode = (typeof getRefSlotCount === 'function') && getRefSlotCount() >= 2;
+
+    /* ★ 非多图模式下，一张参考图标记都不画
+       ------------------------------------------------------------
+       原来这里只对「第 1 位」做了 _multiMode 判断：
+
+           const _displaySlots = _isMainSelected ? [1, ..._slots] : _slots.slice();
+           //                                                          ↑
+           //                              _slots（第 2..N 位）无条件保留
+
+       于是从多图工作流切到单图/文生图时，只有数字 1 消失了，
+       第 2、3、4… 的红色遮罩和标识仍然挂在缩略图上。
+
+       现在统一：不在多图模式就 _displaySlots 为空，
+       红色遮罩和所有数字一起消失，完全回到普通缩略图的样子。 */
+    /* ★ 只显示当前工作流真的用得上的槽位
+       ------------------------------------------------------------
+       图片上的 slots 是跨工作流保存的：
+       在 4 格工作流里设过第 3、4 格，切到只有 2 格的工作流后，
+       item.slots 里依然留着 3 和 4。
+       如果照单全画，就会在只有 2 个格子的界面上
+       凭空冒出「3」「4」的红色标记 —— 用户完全不知道那是什么。
+
+       所以这里按当前格数过滤：只保留 <= slotCount 的编号。 */
+    const _slotCountNow = _multiMode
+        ? ((typeof getRefSlotCount === 'function') ? getRefSlotCount() : 0)
+        : 0;
+    const _slots = _multiMode
+        ? getItemSlots(item).filter(function (n) { return n <= _slotCountNow; })
+        : [];
+
+    /* ★ 第 1 格同样按「实际存储」判断，不再看鼠标点选
+       ------------------------------------------------------------
+       原实现是 _isMainSelected = (这张图 == 当前点选的那张)，
+       于是鼠标点谁，谁就多出一个红色遮罩和数字 1 ——
+       这已经和现在的语义冲突：点选只影响图库选中态，
+       参考格完全由显式动作（点空格导入 / 拖入 / 扫帚清除）决定。
+       所以第 1 格改为读取 refSlot1Item。 */
     const _isMainSelected = _multiMode
-        && galleryPreviewIndex >= 0
-        && imageLibrary[galleryPreviewIndex] === item;
+        && !!window.refSlot1Item
+        && window.refSlot1Item === item;
     /* 槽位 1 与其它槽位一起排序显示 */
     const _displaySlots = _isMainSelected ? [1, ..._slots] : _slots.slice();
 
@@ -7920,20 +7883,12 @@ function renderGallery() {
     }
 
     if (div.dataset.slotChips) {
-        /* 多编号：并排渲染每个数字 */
+        /* 多编号：并排渲染每个数字（纯展示，不参与任何交互） */
         const group = document.createElement('div');
         group.className = 'source-badge slot-badge-group';
         div.dataset.slotChips.split(',').forEach((raw) => {
-            /* ★ dataset 取出来的是字符串（"1"），必须转成数字再比较
-               ------------------------------------------------------------
-               之前写的是 num === 1，而 num 是字符串 "1"，
-               严格相等永远为 false —— 主参考图标识的 is-main 从未生效，
-               所以拖动/重绘后那个「1」就变回小号了。
-               这里统一 Number() 转换。 */
-            const num = Number(raw);
             const chip = document.createElement('span');
-            /* 槽位 1 = 主参考图，用更大的块区分 */
-            chip.className = (num === 1) ? 'slot-chip is-main' : 'slot-chip';
+            chip.className = 'slot-chip';
             chip.textContent = raw;
             group.appendChild(chip);
         });
@@ -8079,14 +8034,38 @@ function renderGallery() {
 
          注意顺序：先更新预览项与高亮，再切换多选，
          这样两者基于同一个 idx，不会再差一拍。 */
-      galleryPreviewIndex = idx;
-      updateGalleryHighlight();
+      /* ★ 先判断这一格当前在多选集里没有，因为切换后状态就变了。
+         ------------------------------------------------------------
+         修复的 bug：Ctrl 反复点同一张图，
+         期望「选中 / 未选中 / 选中」，预览图也应跟着「出现 / 消失 / 出现」。
+         但原来这里无条件执行 galleryPreviewIndex = idx，
+         取消选中后预览项仍然指着它 —— 于是主参考图（或唯一预览图）
+         永远不会消失，表现成「点了没用」。
+
+         正确做法：Ctrl 点击「取消」某一项时，
+         如果它正好是当前预览项，就把预览项一并清掉。 */
+      const willDeselect = sel.has(idx);
 
       /* Ctrl 点击过的这一格成为新的 Shift 范围锚点 */
       window._gallerySelectAnchor = idx;
 
-      /* ★ 只切换被点中的这一项 */
+      /* 切换被点中的这一项 */
       toggleMultiSelect('library', idx);
+
+      /* ★ Ctrl 点击 = 纯多选，不碰任何参考图格子
+         ------------------------------------------------------------
+         参照位现在完全由「橙色锚定格 + 普通单击」决定，
+         多选只服务于批处理/删除等操作，与参考图彻底解耦。
+         这样用户不需要再推断「第几个点的对应第几格」。 */
+
+      /* 预览项跟随最后点击的格子（单图/多图一致，只影响预览高亮） */
+      if (willDeselect && galleryPreviewIndex === idx) {
+        galleryPreviewIndex = -1;
+      } else {
+        galleryPreviewIndex = idx;
+      }
+      updateGalleryHighlight();
+      if (typeof refreshGalleryPreview === 'function') refreshGalleryPreview();
       return;
     }
 
@@ -8103,11 +8082,6 @@ function renderGallery() {
       showZoomWindow(item.original, item);
     });
 
-    div.addEventListener('contextmenu', function(e) {
-      e.preventDefault();
-      e.stopPropagation();
-      showContextMenu(e, index);
-    });
 
     const delBtn = div.querySelector('.gallery-item-del');
     delBtn.addEventListener('click', function(e) {
@@ -8303,22 +8277,30 @@ function pickImageForSlot(n) {
                于是每次给 2、3、4 号格子选图，框 1 都变成同一张，
                原有主图被悄悄替换掉。
                所以导入时不选中；只有 n === 1 时才主动选中。 */
-            await importFilesToLibrary([file], { selectAfter: false });
-            if (imageLibrary.length <= before) {
+            /* ★ 用返回值判断，不能用「图库长度有没有变」
+               ------------------------------------------------------------
+               导入函数现在会去重：同一个文件再次导入时不会新增条目，
+               而是直接返回已有条目的索引 —— 此时 imageLibrary.length 不变。
+               原代码用长度判断成功与否，去重命中就被误判成「导入失败」，
+               表现为：图库里有这张图，但点击后格子没反应。 */
+            const gotIdx = await importFilesToLibrary([file], { selectAfter: false });
+            if (typeof gotIdx !== 'number' || gotIdx < 0 || !imageLibrary[gotIdx]) {
                 appendSystemMsg('⚠️ 图片导入失败');
                 return;
             }
-            const newItem = imageLibrary[imageLibrary.length - 1];
+            const newItem = imageLibrary[gotIdx];
 
             if (n === 1) {
-                /* 槽位 1 = 主参考图 = 当前选中的图，
-                   所以直接选中它，而不是写 slots */
-                const idx = imageLibrary.indexOf(newItem);
-                galleryPreviewIndex = idx;
-                if (typeof selectImage === 'function') selectImage(idx);
+                /* ★ 第 1 格独立存储
+                   ------------------------------------------------------------
+                   以前这里靠「选中新图」来间接设置第 1 格，
+                   但 selectImage 现在只做选中、不再碰参考格，
+                   于是导入后图进了图库、第 1 格却一直空着。
+                   这里直接写入 refSlot1Item。 */
+                window.refSlot1Item = newItem;
                 renderGallery();
                 refreshGalleryPreview();
-                appendSystemMsg('📌 已导入并设为主参考图：' + (newItem.name || ''));
+                appendSystemMsg('📌 已导入并设为第 1 格参考图：' + (newItem.name || ''));
             } else {
                 if (typeof assignRefSlot === 'function') {
                     assignRefSlot(newItem, n);
@@ -8407,6 +8389,24 @@ async function importFilesToLibrary(files, opts) {
     }
 
     /* ---- 图片 ---- */
+    /* ★ 去重：同一个文件重复导入时不再新增图库条目
+       ------------------------------------------------------------
+       以前只按 original（dataURL）判断是否重复，但同一个文件
+       每次读出来的 dataURL 都不同（blob 地址/时间戳不同），
+       所以反复导入同一张图会堆出多张一模一样的缩略图。
+
+       这里改用「文件内容指纹」：文件名 + 字节数 + 最后修改时间。
+       同一个文件这三个值完全一致，而不同文件几乎不可能全撞上。
+       命中已有条目时，直接复用它（返回它的索引），不新增。 */
+    const fp = file.name + '|' + file.size + '|' + (file.lastModified || 0);
+    const dupIdx = imageLibrary.findIndex(function (it) {
+      return it && it._fileFingerprint === fp;
+    });
+    if (dupIdx >= 0) {
+      lastIndex = dupIdx;
+      continue;
+    }
+
     const original = await readFileAsDataURL(file);
     const thumbnail = await compressImage(file, THUMBNAIL_SIZE);
     const preview = await compressImage(file, PREVIEW_SIZE);
@@ -8419,7 +8419,8 @@ async function importFilesToLibrary(files, opts) {
       name: file.name,
       slot: null,
       mediaKind: "image",
-      _lastAction: 'uploaded'
+      _lastAction: 'uploaded',
+      _fileFingerprint: fp        // 供下次导入时比对，避免重复
     });
 
     lastIndex = imageLibrary.length - 1;
@@ -10241,6 +10242,21 @@ window.addEventListener('message', function(e) {
             window._currentWorkflowObj = JSON.parse(JSON.stringify(d.workflow));
             document.getElementById('jsonBox').value = JSON.stringify(d.workflow, null, 2);
             rebuildWorkflowGraph();
+        }
+
+        /* ★ 通知预览窗重新判定槽位数
+           ------------------------------------------------------------
+           刚在这里更新了 _currentWorkflowObj（链路图里可能增删了
+           LoadImage 节点），但预览窗不会自己重算 ——
+           参考图框数仍然停在「应用之前那个工作流」的数量上。
+           重建链路图后补一次刷新，格子数才能跟上节点数。
+
+           注意要放在 _currentWorkflowObj 赋值之后：
+           countWorkflowImageInputs() 读的就是这个对象。
+           另外不管 _displayedWorkflowId 是否匹配都要刷新 ——
+           用户就是在这个工作流上操作链路图的，预览窗理应跟上。 */
+        if (typeof syncPreviewAfterWorkflowChange === 'function') {
+            syncPreviewAfterWorkflowChange();
         }
 
         appendSystemMsg('✅ 已应用链路图改动：' + wf.name);
@@ -13326,12 +13342,23 @@ const currentItem = (galleryPreviewIndex >= 0 && imageLibrary[galleryPreviewInde
     }
 
     /* ★ 动态生成 slotMap（1 ~ MAX_REF_SLOTS）
-       slot1 = 主参考图（左上预览窗当前选中图 / 遮罩烘焙图）
-       slot2 ~ slot10 = 图库中右键标记的参考图 */
+       ------------------------------------------------------------
+       单图 / 文生图：slot1 = 左上预览窗当前选中的图（沿用原逻辑）
+       多图工作流  ：slot1 = 第 1 格独立存储的那张图，
+                     不再跟随鼠标点选，避免「点选影响参考格」。 */
     const slotMap = {};
     for (let i = 1; i <= MAX_REF_SLOTS; i++) slotMap[i] = null;
 
-    if (mainImageDataURL) {
+    let _mmMode = 0;
+    try { _mmMode = (typeof getRefSlotCount === 'function') ? getRefSlotCount() : 0; } catch (e) { _mmMode = 0; }
+
+    if (_mmMode >= 2) {
+        /* 多图模式：第 1 格来自独立存储 */
+        if (window.refSlot1Item && window.refSlot1Item.original) {
+            slotMap[1] = window.refSlot1Item.original;
+        }
+    } else if (mainImageDataURL) {
+        /* 单图模式：沿用预览窗当前图 */
         slotMap[1] = mainImageDataURL;
     }
 
@@ -15980,21 +16007,62 @@ function clearGallerySelection() {
        会在「预览项已经为空、但多选还有内容」时直接跳过清理，
        导致多选永远清不掉。所以这里不能用它做提前返回。 */
 
+    /* ★ 多图模式：点空白只清选中状态，完全不碰参考格
+       ------------------------------------------------------------
+       参考格只受三种动作影响（点空格导入 / 拖入 / 点扫帚清除），
+       点空白属于「图库操作」，与参考格无关，不应产生任何影响。 */
+    let _mm = 0;
+    try { _mm = (typeof getRefSlotCount === 'function') ? getRefSlotCount() : 0; } catch (e) { _mm = 0; }
+
+    if (_mm >= 2) {
+        let cleared = false;
+        if (_multiSelect.library.size > 0 || _multiSelect.snapshot.size > 0) {
+            _multiSelect.library.clear();
+            _multiSelect.snapshot.clear();
+            renderMultiSelectState();
+            if (typeof _resetMultiPickOrder === 'function') _resetMultiPickOrder();
+            cleared = true;
+        }
+        if (!cleared) return;
+
+        updateGalleryHighlight();
+        if (typeof renderGallery === 'function') renderGallery();
+        refreshGalleryPreview();
+        return;
+    }
+
+    /* ---- 以下是单图 / 文生图模式：保持原有语义 ---- */
     const hadPreview = (galleryPreviewIndex !== -1);
     const hadMulti = _multiSelect.library.size > 0 || _multiSelect.snapshot.size > 0;
 
     if (!hadPreview && !hadMulti) return;   // 真的什么都没选，不做多余刷新
 
     galleryPreviewIndex = -1;
+    window._lastPickedIndex = -1;
 
     /* 清多选（图库 + 快照） */
     if (hadMulti) {
         _multiSelect.library.clear();
         _multiSelect.snapshot.clear();
         renderMultiSelectState();
+        /* ★ 同时重置 Ctrl 多选的点击顺序表
+           否则下次开始多选时，残留的旧顺序会把新点的图排到错误的编号上。 */
+        if (typeof _resetMultiPickOrder === 'function') _resetMultiPickOrder();
     }
 
     updateGalleryHighlight();   // 去掉 .active
+
+    /* ★ 必须重绘图库，否则「第 1 参考图」的数字 1 和红色遮罩会留在缩略图上
+       ------------------------------------------------------------
+       红色遮罩与数字徽标是 renderGallery 在渲染时画进 DOM 的，
+       而它读的是「galleryPreviewIndex 指向谁」。
+       上面虽然已经把预览项清成 -1，但不重新渲染的话，
+       这些 DOM 节点不会自己消失 ——
+       表现就是：格子里的参考图 1 已经清空，图库缩略图上却还挂着 1。
+       （updateGalleryHighlight 只负责增删 .active 这个高亮类，
+         不碰参考图标记，两者是两套东西。） */
+    if (typeof renderGallery === 'function') renderGallery();
+
     refreshGalleryPreview();    // 预览窗变空白
 }
 
@@ -16103,6 +16171,26 @@ function syncPreviewAfterWorkflowChange() {
            否则会出现「网格该消失却残留」或反过来的错位。
            getCurrentWorkflowObj() 内部已带兜底取值。 */
         if (typeof refreshGalleryPreview === 'function') refreshGalleryPreview();
+
+        /* ★ 同时重绘图库：缩略图上的参考图标记要跟着变
+           ------------------------------------------------------------
+           图库缩略图的红色遮罩与数字标识，是在【渲染那一刻】按
+           「当前处于单图还是多图模式」决定画不画的：
+
+             · 单图 / 文生图 → 不画任何参考图标记
+             · 多图工作流   → 画（选中那张标 1，slots 里的标 2..N）
+
+           所以切换工作流后，预览窗这边形态变了，
+           图库那边却还停在上一次的渲染结果：
+              单图模式选中 A → 切到多图工作流
+                 预览第 1 格正确出现 A，但 A 的缩略图没有红色标记 ✗
+              多图模式 A 有标记 → 切到单图/无工作流
+                 预览已经不是网格了，A 的红色标记却还挂着 ✗
+
+           这里补一次重绘，让两边始终一致。
+           注意顺序：先刷预览（它会更新 galleryPreviewIndex 等状态），
+           再重绘图库，标记才是最新的。 */
+        if (typeof renderGallery === 'function') renderGallery();
     } catch (e) {
         console.warn('[preview] 工作流切换后刷新预览失败:', e);
     }
@@ -16169,14 +16257,9 @@ function assignRefSlot(item, slotNo) {
     }
 
     if (n === 1) {
-        /* 主参考图 = 当前点选的图：改预览项即可，
-           槽位 1 的取值逻辑就是「预览窗当前选中图」。 */
-        const idx = imageLibrary.indexOf(item);
-        if (idx >= 0) {
-            galleryPreviewIndex = idx;
-            if (typeof selectImage === 'function') selectImage(idx);
-        }
-        appendSystemMsg('📌 已设置 "' + item.name + '" 为主参考图（对应 image_1）');
+        /* 第 1 格独立存储，不再联动「图库选中」和「预览窗」 */
+        window.refSlot1Item = item;
+        appendSystemMsg('📌 已设置 "' + item.name + '" 为第 1 格参考图（对应 image_1）');
         renderGallery();
         refreshGalleryPreview();
         return;
@@ -16202,12 +16285,19 @@ function assignRefSlot(item, slotNo) {
 }
 window.assignRefSlot = assignRefSlot;
 
-/** 收集各槽位的实际图片条目：{ 1: item, 2: item, ... } */
+/** 收集各槽位的实际图片条目：{ 1: item, 2: item, ... }
+ *
+ * ★ 第 1 格现在也是独立存储的（refSlot1Item），不再等于「图库当前选中的图」
+ * ------------------------------------------------------------
+ * 原实现把第 1 格绑在 galleryPreviewIndex 上，于是「鼠标点选任何图」
+ * 都会连带改变第 1 格 —— 这与「点选不影响参考格」的目标冲突。
+ * 现在第 1 格和其它格一样，只由显式动作（点空格导入 / 拖入）设置。
+ */
 function collectRefSlotItems(slotCount) {
     const map = {};
-    /* 槽位 1 = 主参考图 = 当前预览项 */
-    if (galleryPreviewIndex >= 0 && imageLibrary[galleryPreviewIndex]) {
-        map[1] = imageLibrary[galleryPreviewIndex];
+    /* 第 1 格：独立变量 */
+    if (window.refSlot1Item && !window.VideoMode.isVideoItem(window.refSlot1Item)) {
+        map[1] = window.refSlot1Item;
     }
     /* 槽位 2..N = 图库里占用了该槽位的图 */
     for (let n = 2; n <= slotCount; n++) {
@@ -16216,6 +16306,88 @@ function collectRefSlotItems(slotCount) {
     }
     return map;
 }
+
+/** 清空第 1 格 */
+function clearRefSlot1() {
+    window.refSlot1Item = null;
+}
+
+/* ============================================================
+ *  交换两个参考格的内容（换图不换标识）
+ * ------------------------------------------------------------
+ * 语义：
+ *   · 第 X 格永远对应工作流里的第 X 个输入节点，编号不变
+ *   · 只交换「两个格子里分别放的哪张图」
+ *   · 其它格子完全不受影响
+ *
+ * 存储位置的差异由 getSlotItem / setSlotItem 统一处理：
+ *   第 1 格 → window.refSlot1Item
+ *   第 2 格起 → item.slots 里的编号
+ * ============================================================ */
+
+/** 取某格当前装的图（没有则 null） */
+function getSlotItem(n) {
+    if (n === 1) return window.refSlot1Item || null;
+    const it = findItemBySlot(n);
+    return it || null;
+}
+
+/** 把某格设置为指定图（null = 清空该格） */
+function setSlotItem(n, item) {
+    /* 先把这一格从「原来占着的图」身上摘掉，保证一个编号只对应一张图 */
+    imageLibrary.forEach(function (other) {
+        if (!other) return;
+        const os = getItemSlots(other);
+        if (os.indexOf(n) >= 0) {
+            setItemSlots(other, os.filter(function (x) { return x !== n; }));
+        }
+    });
+
+    if (!item) {
+        if (n === 1) window.refSlot1Item = null;
+        return;
+    }
+
+    if (n === 1) {
+        window.refSlot1Item = item;
+        return;
+    }
+    /* 第 2 格起：追加该编号（保留它可能占着的其它编号，支持多重身份） */
+    const cur = getItemSlots(item);
+    if (cur.indexOf(n) < 0) {
+        cur.push(n);
+        setItemSlots(item, cur);
+    }
+}
+
+/**
+ * 交换两个参考格的内容。
+ * @param {number} a 格号 A
+ * @param {number} b 格号 B
+ */
+function swapRefSlots(a, b) {
+    const A = parseInt(a, 10);
+    const B = parseInt(b, 10);
+    if (!isFinite(A) || !isFinite(B) || A < 1 || B < 1 || A === B) return;
+
+    const itemA = getSlotItem(A);   // 原来 A 格里是谁
+    const itemB = getSlotItem(B);   // 原来 B 格里是谁
+    if (!itemA && !itemB) return;   // 两格都空，没什么可换
+
+    /* ★ 先取出两边的值再写回，避免边写边读导致互相覆盖 */
+    setSlotItem(A, itemB);
+    setSlotItem(B, itemA);
+
+    if (typeof renderGallery === 'function') renderGallery();
+    if (typeof refreshGalleryPreview === 'function') refreshGalleryPreview();
+
+    const nameA = itemB ? (itemB.name || '图') : '空';
+    const nameB = itemA ? (itemA.name || '图') : '空';
+    appendSystemMsg('🔀 已交换：第 ' + A + ' 格 ← ' + nameA + '，第 ' + B + ' 格 ← ' + nameB);
+}
+window.swapRefSlots = swapRefSlots;
+window.getSlotItem = getSlotItem;
+window.setSlotItem = setSlotItem;
 
 /** 已设置但超出工作流所需数量的参考图（用于顶部提示） */
 function countExtraRefSlots(slotCount) {
@@ -16425,6 +16597,11 @@ function hasImageInDrag(e) {
         const types = dt.types ? Array.prototype.slice.call(dt.types) : [];
         if (types.indexOf('Files') >= 0) return true;                  // 外部文件
         if (types.indexOf('text/x-bluebox-index') >= 0) return true;   // 图库内部拖拽
+        /* ★ 格子之间拖动（交换）
+           漏掉这一项时，dragover 会把 dropEffect 设成 'none'，
+           浏览器判定「这里不可放置」→ drop 根本不触发，
+           表现就是「有拖动效果但松手后没反应」。 */
+        if (types.indexOf('text/x-ref-slot') >= 0) return true;
         if (types.indexOf('text/plain') >= 0) return true;             // 兜底
     } catch (err) { }
     return false;
@@ -16452,7 +16629,15 @@ function renderRefGrid(area, slotCount) {
     });
     /* 单图模式的视频要暂停，避免后台还在解码 */
     const vid0 = document.getElementById('galleryPreviewVideo');
-    if (vid0) { try { vid0.pause(); } catch (e) { } }
+    if (vid0) {
+        try { vid0.pause(); } catch (e) { }
+        /* 播放按钮是容器上的独立元素，隐藏 <video> 不会带走它。
+           这里也清理一次，覆盖所有进入网格的调用路径
+           （不只是 refreshGalleryPreview 那一条）。 */
+        if (typeof detachVideoPlayOverlay === 'function') {
+            detachVideoPlayOverlay(vid0);
+        }
+    }
 
     area.classList.add('multi-ref');
 
@@ -16515,6 +16700,32 @@ function renderRefGrid(area, slotCount) {
             const slotNo = parseInt(cell.dataset.slot, 10);
             if (!isFinite(slotNo)) return;
 
+            /* ★ 格子之间拖动 → 交换两格内容（换图不换标识）
+               ------------------------------------------------------------
+               语义：第 X 格始终对应工作流里的第 X 个输入节点，
+               交换的只是「哪张图放在哪一格」，编号和绑定关系完全不变。
+               比如把第 1 格拖到第 3 格：第 1 格变成原来第 3 格的图，
+               第 3 格变成原来第 1 格的图，其它格子不受影响。 */
+            let fromSlot = -1;
+            try {
+                fromSlot = parseInt(e.dataTransfer.getData('text/x-ref-slot'), 10);
+            } catch (err) { }
+            /* 诊断：确认 drop 是否到达、dataTransfer 里到底有什么 */
+            try {
+                console.log('[格子drop] target=' + slotNo
+                    + ' fromSlot=' + fromSlot
+                    + ' types=' + JSON.stringify(Array.from((e.dataTransfer && e.dataTransfer.types) || []))
+                    + ' refSlotData=' + JSON.stringify(e.dataTransfer ? e.dataTransfer.getData('text/x-ref-slot') : 'noDT')
+                    + ' idxData=' + JSON.stringify(e.dataTransfer ? e.dataTransfer.getData('text/x-bluebox-index') : 'noDT'));
+            } catch (dbgErr) { console.log('[格子drop] 诊断失败', dbgErr); }
+            if (isFinite(fromSlot) && fromSlot > 0) {
+                if (fromSlot === slotNo) return;      // 拖回自己，不做处理
+                if (typeof swapRefSlots === 'function') {
+                    swapRefSlots(fromSlot, slotNo);
+                }
+                return;
+            }
+
             /* ★ 先判断是不是【图库内部拖拽】
                ------------------------------------------------------------
                坑：图库缩略图自身是 draggable 元素，
@@ -16564,20 +16775,19 @@ function renderRefGrid(area, slotCount) {
 
                 (async function () {
                     try {
-                        const before = imageLibrary.length;
-                        await importFilesToLibrary([f], { selectAfter: false });
-                        if (imageLibrary.length <= before) {
+                        /* 用返回值判断：去重命中时图库不新增，但仍应填入格子 */
+                        const gotIdx = await importFilesToLibrary([f], { selectAfter: false });
+                        if (typeof gotIdx !== 'number' || gotIdx < 0 || !imageLibrary[gotIdx]) {
                             appendSystemMsg('⚠️ 图片导入失败');
                             return;
                         }
-                        const newItem = imageLibrary[imageLibrary.length - 1];
+                        const newItem = imageLibrary[gotIdx];
                         if (slotNo === 1) {
-                            const i2 = imageLibrary.indexOf(newItem);
-                            galleryPreviewIndex = i2;
-                            if (typeof selectImage === 'function') selectImage(i2);
+                            /* 第 1 格独立存储，直接写入 */
+                            window.refSlot1Item = newItem;
                             renderGallery();
                             refreshGalleryPreview();
-                            appendSystemMsg('📌 已导入并设为主参考图：' + (newItem.name || ''));
+                            appendSystemMsg('📌 已导入并设为第 1 格参考图：' + (newItem.name || ''));
                         } else {
                             if (typeof assignRefSlot === 'function') assignRefSlot(newItem, slotNo);
                             appendSystemMsg('📌 已导入并设为第 ' + slotNo + ' 参考图：' + (newItem.name || ''));
@@ -16655,6 +16865,67 @@ function renderRefGrid(area, slotCount) {
             cell.title = (media.name || '') + '（第 ' + n + ' 参考图，点击看大图）';
             cell.classList.add('has-media');
 
+            /* ★ 右上角清除按钮
+               ------------------------------------------------------------
+               作用完全等同于右键菜单里的「取消第 N 参考图」：
+                 · 槽位 1 → 取消选中（clearGallerySelection）
+                 · 槽位 2+ → 从该图的 slots 里摘掉这个编号
+               只是把入口提前到「看得见的位置」，不用先右键再找菜单项。
+               注意：只解除参考位绑定，不会从图库删除这张图。 */
+            const clearBtn = document.createElement('button');
+            clearBtn.type = 'button';
+            clearBtn.className = 'ref-cell-clear';
+            clearBtn.title = (n === 1 ? '取消主参考图（不会从图库删除）'
+                                      : '取消第 ' + n + ' 参考图（不会从图库删除）');
+            /* ★ 图标用扫帚而不是 ✕
+               ------------------------------------------------------------
+               图库缩略图右下角的删除按钮也是 ✕。
+               如果把格子上的清除也做成 ✕，用户会以为按下去会从图库删图，
+               但它的真实行为只是「取消这一格的参考身份」，图仍然保留。
+               换成语义明确的扫帚（项目里的「自动清空」也用这个图标），
+               就不会和删除混淆。 */
+            clearBtn.innerHTML =
+                '<svg viewBox="0 0 24 24">'
+                + '<path d="M13.5 10.5 22 2"/>'
+                + '<path d="M14.734 13.841a2 2 0 00-.314-2.42L12.58 9.58a2 2 0 00-2.421-.314l-7.657 4.461A1 1 0 002.3 15.3l6.403 6.403a1 1 0 001.571-.204z"/>'
+                + '<path d="m5 18 2-2"/>'
+                + '<path d="m7.699 10.7 5.602 5.601"/>'
+                + '</svg>';
+            clearBtn.addEventListener('click', function (e) {
+                /* 阻止冒泡：否则会触发格子的「打开大图」和容器的点击 */
+                e.preventDefault();
+                e.stopPropagation();
+
+                /* ★ 扫帚：清空自己所在的这一格
+                   ------------------------------------------------------------
+                   只解除参考位绑定，不会从图库删除这张图。
+                   第 1 格的内容存在 galleryPreviewIndex，
+                   第 2 格起存在 item.slots —— 这里就地处理，
+                   不需要外部判断，也不依赖任何全局状态。 */
+                let changed = false;
+                if (n === 1) {
+                    if (window.refSlot1Item) {
+                        window.refSlot1Item = null;
+                        changed = true;
+                    }
+                } else {
+                    const cur = getItemSlots(media);
+                    if (cur.indexOf(n) >= 0) {
+                        setItemSlots(media, cur.filter(function (x) { return x !== n; }));
+                        changed = true;
+                    }
+                }
+
+                if (changed) {
+                    if (typeof renderGallery === 'function') renderGallery();
+                    if (typeof refreshGalleryPreview === 'function') refreshGalleryPreview();
+                    const left = (n === 1) ? [] : getItemSlots(media);
+                    appendSystemMsg('🧹 已清除第 ' + n + ' 格的参考图'
+                        + (left.length ? '（该图仍占用第 ' + left.join('、') + ' 参考图）' : ''));
+                }
+            });
+            cell.appendChild(clearBtn);
+
             /* ★ 视频槽位加胶片齿带
                现在视频不再自动播放（避免抢解码器），
                必须靠这个标记和图库缩略图保持一致的辨识度。 */
@@ -16663,29 +16934,158 @@ function renderRefGrid(area, slotCount) {
                 badge.className = 'gallery-video-badge';
                 cell.appendChild(badge);
             }
-            /* 点小图 → 打开大图弹窗 */
+            /* 点小图 → 打开大图弹窗
+               ★ 拖动结束时不要触发：拖动会在 mouseup 之后派发一次 click，
+                 如果不拦，刚交换完就弹出大图。 */
             cell.addEventListener('click', (e) => {
                 e.stopPropagation();
+                if (cell._suppressClick) return;
                 if (typeof showZoomWindow === 'function') {
                     showZoomWindow(media.original, media);
                 }
             });
 
-            /* ★ 右击 → 打开与图库缩略图相同的右键菜单
+            /* ★ 格子内的图可以拖动到另一个格子 → 两格内容互换
                ------------------------------------------------------------
-               菜单本身按「库内索引」工作（contextMenuTargetIndex），
-               所以这里只要把这张图在 imageLibrary 里的索引传进去即可，
-               所有菜单项（设为第N参考图 / 取消标记 / 删除等）都能直接复用，
-               不需要为参考图框单独写一套菜单。 */
-            cell.addEventListener('contextmenu', (e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                const idx = imageLibrary.indexOf(media);
-                if (idx < 0) return;
-                if (typeof showContextMenu === 'function') {
-                    showContextMenu(e, idx);
-                }
+               语义：「换图不换标识」。
+                 第 X 格永远对应工作流里的第 X 个输入节点，
+                 拖拽只交换两个格子里放的图片，格子编号纹丝不动。
+
+               用自定义 MIME 'text/x-ref-slot' 标记来源格号，
+               与图库缩略图的 'text/x-bluebox-index' 区分开：
+                 前者 = 格子之间的交换
+                 后者 = 从图库拖进来（覆盖目标格，不交换） */
+            /* ★ 格子间拖拽：改用手动鼠标事件实现
+               ------------------------------------------------------------
+               为什么不用 HTML5 的 draggable/dragstart：
+               格子里面是一张铺满的 <img>，它自带原生拖拽能力。
+               实测即使给它设 draggable=false、给父级设 pointer-events:none，
+               浏览器依然会把那张图当作拖拽源，
+               拖出来的是 text/uri-list / text/html 这些图片原生格式，
+               而格子的 dragstart 从不触发 —— 于是「拖不动」。
+
+               手动实现完全不依赖 HTML5 拖拽：
+                 mousedown 记录起点 → mousemove 超过阈值判定为拖拽
+                 → mouseup 时用 document.elementFromPoint 找落点格子。
+               这样事件从哪来、放到哪里，全由我们控制。 */
+            cell.addEventListener('mousedown', function (e) {
+                if (e.button !== 0) return;                 // 只处理左键
+                if (e.target && e.target.closest && e.target.closest('.ref-cell-clear')) return;
+                if (e.target && e.target.closest && e.target.closest('.gallery-ref-num')) return;
+
+                const startX = e.clientX;
+                const startY = e.clientY;
+                let dragging = false;
+                let lastCell = null;
+
+                /* 从坐标找格子：elementFromPoint 可能命中格子里的 <img>，
+                   所以用 closest 往上归到 .gallery-ref-cell。
+                   如果命中的正好是被拖动的那个格子（它自己挡在最上面），
+                   这里返回 null 即可 —— 不需要给源格加落点高亮。 */
+                const cellAt = function (x, y) {
+                    const el = document.elementFromPoint(x, y);
+                    if (!el) return null;
+                    const c = el.closest ? el.closest('.gallery-ref-cell') : null;
+                    return (c && c !== cell) ? c : null;
+                };
+
+                /* ★ 跟随鼠标的浮动预览
+                   ------------------------------------------------------------
+                   手写拖拽没有浏览器的原生半透明拖影，用户拖的时候完全
+                   看不到「手里拿着什么」，只能看到源格变暗 —— 这就是
+                   「中间拖动的效果看不见」。
+                   这里克隆一个缩略图，固定定位跟着鼠标走。 */
+                let ghost = null;
+
+                const onMove = function (me) {
+                    const dx = Math.abs(me.clientX - startX);
+                    const dy = Math.abs(me.clientY - startY);
+                    if (!dragging && (dx > 5 || dy > 5)) {
+                        dragging = true;
+                        cell.classList.add('is-dragging');
+                        document.body.style.cursor = 'grabbing';
+
+                        /* 建立浮动预览 */
+                        try {
+                            const rect = cell.getBoundingClientRect();
+                            ghost = document.createElement('div');
+                            ghost.className = 'ref-drag-ghost';
+                            ghost.style.cssText =
+                                'position:fixed;pointer-events:none;z-index:99999;' +
+                                'width:' + rect.width + 'px;height:' + rect.height + 'px;' +
+                                'border-radius:6px;overflow:hidden;opacity:0.85;' +
+                                'box-shadow:0 8px 28px rgba(0,0,0,0.55);' +
+                                'outline:2px solid rgba(78,155,239,0.9);';
+                            const srcImg = cell.querySelector('img, video');
+                            if (srcImg) {
+                                const clone = srcImg.cloneNode(true);
+                                clone.style.cssText =
+                                    'width:100%;height:100%;object-fit:cover;display:block;';
+                                ghost.appendChild(clone);
+                            } else {
+                                ghost.style.background = 'rgba(78,155,239,0.35)';
+                            }
+                            document.body.appendChild(ghost);
+                            /* 记住抓取点在格子内的相对位置，
+                               让浮动图跟着鼠标「按下的那个位置」走，更自然 */
+                            cell._dragOffsetX = startX - rect.left;
+                            cell._dragOffsetY = startY - rect.top;
+                        } catch (gErr) { ghost = null; }
+                    }
+                    if (!dragging) return;
+
+                    /* 更新浮动预览位置 */
+                    if (ghost) {
+                        const ox = cell._dragOffsetX || 0;
+                        const oy = cell._dragOffsetY || 0;
+                        ghost.style.left = (me.clientX - ox) + 'px';
+                        ghost.style.top = (me.clientY - oy) + 'px';
+                    }
+
+                    const overCell = cellAt(me.clientX, me.clientY);
+                    if (overCell !== lastCell) {
+                        if (lastCell) lastCell.classList.remove('drop-target');
+                        if (overCell) overCell.classList.add('drop-target');
+                        lastCell = overCell;
+                    }
+                };
+
+                const onUp = function (ue) {
+                    document.removeEventListener('mousemove', onMove, true);
+                    document.removeEventListener('mouseup', onUp, true);
+                    document.body.style.cursor = '';
+                    cell.classList.remove('is-dragging');
+                    if (lastCell) lastCell.classList.remove('drop-target');
+                    /* 移除浮动预览 */
+                    if (ghost && ghost.parentNode) {
+                        ghost.parentNode.removeChild(ghost);
+                    }
+                    ghost = null;
+
+                    if (!dragging) return;      // 没拖动，交给 click 处理
+
+                    /* 拖动结束：阻止随后的 click（避免弹出大图） */
+                    cell._suppressClick = true;
+                    setTimeout(function () { cell._suppressClick = false; }, 0);
+
+                    /* 用同一个 cellAt 判定落点，保证「高亮的那个」
+                       和「实际交换的那个」永远是同一格 */
+                    const targetCell = cellAt(ue.clientX, ue.clientY);
+                    if (!targetCell) return;
+
+                    const targetSlot = parseInt(targetCell.dataset.slot, 10);
+                    if (!isFinite(targetSlot)) return;
+                    if (typeof swapRefSlots === 'function') {
+                        swapRefSlots(n, targetSlot);
+                    }
+                };
+
+                document.addEventListener('mousemove', onMove, true);
+                document.addEventListener('mouseup', onUp, true);
             });
+
+            /* 参考格不再提供右键菜单：
+               设参考图只有「点空格导入 / 拖入」两种方式，清除只有扫帚。 */
         } else {
             /* 空槽位：虚线框，明确表示「这里还没设」
                槽位 1 空 = 没选主图；槽位 2+ 空 = 没设参考图 */
@@ -16707,10 +17107,14 @@ function renderRefGrid(area, slotCount) {
             });
         }
 
-        /* 右下角数字标记（框 1 用更大的主标识样式） */
+        /* 右下角数字标记（框 1 用更大的主标识样式）
+           ★ 点击编号 = 把这一格设为「锚定格」，
+             之后在图库普通单击的图都会进入这一格。
+             橙色编号表示当前锚定位置。 */
         const badge = document.createElement('span');
-        badge.className = (n === 1) ? 'gallery-ref-num is-main-num' : 'gallery-ref-num';
+        badge.className = 'gallery-ref-num';
         badge.textContent = String(n);
+        /* 编号只做标识，不承担任何交互 */
         cell.appendChild(badge);
 
         grid.appendChild(cell);
@@ -16806,6 +17210,29 @@ function refreshGalleryPreview() {
        真正的可点击条件在点击时判断（看当前是否为空态），
        而不是绑定时判断 —— 因为容器的状态会随选中变化。 */
     const _area = document.getElementById('galleryPreviewArea');
+
+    /* ★ 单图预览的清除按钮：绑定一次
+       ------------------------------------------------------------
+       点击 = 取消当前点选，效果与「点图库空白处」完全一致
+       （复用 clearGallerySelection，它会把预览项和多选状态一起清干净）。
+       只清除选中状态，不会从图库删除这张图。 */
+    const _clearBtn = document.getElementById('galleryPreviewClearBtn');
+    if (_clearBtn && !_clearBtn._bound) {
+        _clearBtn._bound = true;
+        _clearBtn.addEventListener('click', function (e) {
+            e.preventDefault();
+            e.stopPropagation();
+            if (typeof clearGallerySelection === 'function') {
+                clearGallerySelection();
+            } else {
+                galleryPreviewIndex = -1;
+                if (typeof updateGalleryHighlight === 'function') updateGalleryHighlight();
+                if (typeof refreshGalleryPreview === 'function') refreshGalleryPreview();
+            }
+            appendSystemMsg('🧹 已取消选中（图片仍在图库中）');
+        });
+    }
+
     if (_area && !_area._emptyImportBound) {
         _area._emptyImportBound = true;
         _area.addEventListener('click', function (e) {
@@ -16893,6 +17320,32 @@ function refreshGalleryPreview() {
            与格子自身的交互打架。
            清掉之后，容器的监听器一律不动作，只保留格子的交互。 */
         _refArea.classList.remove('is-empty-state');
+
+        /* ★ 多框模式用自己的格子 ✕，隐藏单图那个清除按钮
+           ------------------------------------------------------------
+           否则网格中央会多浮一个属于「单图模式」的 ✕，
+           语义上分不清它清的是哪一格。 */
+        const _clrMulti = document.getElementById('galleryPreviewClearBtn');
+        if (_clrMulti) _clrMulti.style.display = 'none';
+
+        /* ★ 同时移除单图模式的视频播放按钮
+           ------------------------------------------------------------
+           播放按钮是挂在预览区容器上的独立元素，不属于 <video>，
+           所以隐藏视频不会连带隐藏它。
+           在刚播过视频、随后切到多框工作流时，那个按钮会一直
+           浮在网格中央（正好压在格子上面）。
+           这里显式清理，保证切到多框后画面是干净的。 */
+        const _gvBefore = document.getElementById('galleryPreviewVideo');
+        if (_gvBefore) {
+            try { _gvBefore.pause(); } catch (e) { }
+            if (typeof detachVideoPlayOverlay === 'function') {
+                detachVideoPlayOverlay(_gvBefore);
+            }
+            _gvBefore.style.display = 'none';
+            _gvBefore.removeAttribute('src');
+            try { _gvBefore.load(); } catch (e) { }
+        }
+
         renderRefGrid(_refArea, _refCount);
         return;
     }
@@ -16912,6 +17365,9 @@ function refreshGalleryPreview() {
         if (!item) {
         /* 视频元素也要一起隐藏，避免切换后残留在预览区 */
         const _gv0 = document.getElementById('galleryPreviewVideo');
+        /* ★ 空白态没有图可清 → 隐藏清除按钮 */
+        const _clr0 = document.getElementById('galleryPreviewClearBtn');
+        if (_clr0) _clr0.style.display = 'none';
         /* 标记为空态：整个预览区可点击导入（见 refreshGalleryPreview 开头的绑定） */
         const _emptyArea = document.getElementById('galleryPreviewArea');
         if (_emptyArea) _emptyArea.classList.add('is-empty-state');
@@ -16972,6 +17428,9 @@ function refreshGalleryPreview() {
     if (_gvIsVideo && _gvArea) {
         /* 有内容了 → 退出空白态，点击不再触发导入 */
         _gvArea.classList.remove('is-empty-state');
+        /* 单图模式有内容 → 显示清除按钮 */
+        const _clrV = document.getElementById('galleryPreviewClearBtn');
+        if (_clrV) _clrV.style.display = '';
         img.style.display = 'none';
         img.removeAttribute('src');
         placeholder.style.display = 'none';
@@ -17041,6 +17500,9 @@ function refreshGalleryPreview() {
         _hideGvVideo();
         /* 有图了 → 退出空白态 */
         if (_gvArea) _gvArea.classList.remove('is-empty-state');
+        /* 单图模式有内容 → 显示清除按钮 */
+        const _clrI = document.getElementById('galleryPreviewClearBtn');
+        if (_clrI) _clrI.style.display = '';
     img.src = item.preview || item.original;
     img.style.display = 'block';
     }
