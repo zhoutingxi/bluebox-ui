@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>BLUEBOX ComfyUI 图像生成链路系统 v1.0 - 链路图编辑器</title>
+<title>BLUEBOX ComfyUI 图像生成链路系统 v0.1 - 链路图编辑器</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%230096ff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 2.5 L20.5 7.5 L12 12.5 L3.5 7.5 Z'/%3E%3Cpath d='M3.5 8.5 L12 13.5 L12 22 L3.5 17 Z'/%3E%3Cpath d='M20.5 8.5 L12 13.5 L12 22 L20.5 17 Z'/%3E%3C/svg%3E">
 <style>
 /* 图标来自 Lucide (https://lucide.dev)，MIT License */
@@ -191,12 +191,59 @@ body {
     transition: all 0.2s;
     font-family: inherit;
 }
+/* ★ 「应用到主页」是最高频按钮，做得比其它工具栏按钮更醒目
+   ------------------------------------------------------------
+   其它按钮 padding 4px 12px / 字号 13px，
+   这里放大到 8px 18px / 字号 14.5px，图标也从 14 提到 16。
+   同时：
+     · 加强背景不透明度（其它按钮是半透明玻璃感），
+       在一排按钮里更容易被一眼锁定；
+     · 加一层深色投影 + 内高光，让它看起来「浮」在工具栏上；
+     · 悬停时轻微上移 1px，点击时回落，给出明确的按压反馈。 */
 button[onclick="applyToMain()"] {
-    background: var(--accent-bg) !important;
-    border-color: var(--accent-border) !important;
+    /* ★ 这里不能直接用 var(--accent-bg)
+       ------------------------------------------------------------
+       实测该变量是 rgba(77,166,255,0.22) —— 只有 22% 不透明度，
+       按钮会透出后面的深色背景，看起来发灰发闷。
+       改成「实色底 + 半透明强调色叠加」：先用不透明的品牌蓝打底，
+       再叠一层强调色，既保留主题色又可读性拉满。 */
+    background: linear-gradient(
+        rgba(77, 166, 255, 0.95),
+        rgba(42, 134, 255, 0.95)
+    ) !important;
+    border-color: rgba(120, 190, 255, 0.85) !important;
+    /* 尺寸放大 */
+    padding: 8px 18px !important;
+    font-size: 14.5px !important;
+    font-weight: 600 !important;
+    border-radius: 7px;
+    /* 立体感：外投影 + 内高光 */
+    box-shadow:
+        0 2px 8px rgba(0, 0, 0, 0.35),
+        inset 0 1px 0 rgba(255, 255, 255, 0.18);
+    transition: all 0.15s ease;
+    letter-spacing: 0.2px;
 }
 button[onclick="applyToMain()"]:hover {
-    background: var(--accent-hover) !important;
+    background: linear-gradient(
+        rgba(96, 180, 255, 1),
+        rgba(48, 145, 255, 1)
+    ) !important;
+    transform: translateY(-1px);
+    box-shadow:
+        0 4px 14px rgba(0, 0, 0, 0.45),
+        inset 0 1px 0 rgba(255, 255, 255, 0.22);
+}
+button[onclick="applyToMain()"]:active {
+    transform: translateY(0);
+    box-shadow:
+        0 1px 4px rgba(0, 0, 0, 0.4),
+        inset 0 1px 2px rgba(0, 0, 0, 0.2);
+}
+/* 图标跟着放大，与加大后的字号协调 */
+button[onclick="applyToMain()"] svg {
+    width: 16px !important;
+    height: 16px !important;
 }
 .toolbar button:hover {
     background: var(--toolbar-btn-hover);
@@ -1067,7 +1114,12 @@ body.use-home-accent #execGraphBtn[data-mode="stop"]:hover {
     background: #fbbf24;
 }
 
-/* 应用到主页按钮：同样使用柔化色与自适应文字色 */
+/* 应用到主页按钮：同样使用柔化色与自适应文字色
+   ★ 这里只负责「替换配色」，尺寸/阴影/交互统一由上面
+     button[onclick="applyToMain()"] 的规则提供，
+     所以只覆盖 background / border-color / color，
+     不要把 padding、font-size、box-shadow 再写一遍 ——
+     否则两种配色模式下按钮大小会不一致。 */
 body.use-home-accent button[onclick="applyToMain()"] {
     background: var(--home-accent, #4da6ff) !important;
     border-color: var(--home-accent-border, rgba(0, 0, 0, 0.4)) !important;
@@ -1462,6 +1514,21 @@ function clearDataUrlCache() {
 
 async function openGraphImageViewer(src) {
     if (!src) return;
+
+    /* ★ 视频走独立分支：直接播放，不走图片解码/缩略图代理
+       ------------------------------------------------------------
+       原来的实现把 src 一律当图片处理（代理 → new Image() 预加载 →
+       读 naturalWidth），对 .mp4 必然失败：代理拒绝、Image 解码报错，
+       表现就是「点开没反应」。
+       这里识别出视频后换成播放器弹窗。 */
+    if (/\.(mp4|webm|mkv|mov|m4v|avi)([?#&]|$)/i.test(src)) {
+        try {
+            if (typeof showGraphVideoViewer === 'function') {
+                showGraphVideoViewer(src);
+                return;
+            }
+        } catch (e) { }
+    }
 
     /* ★ 大图弹窗同样走缩略图代理。
        实测：原图（2000×2570 及以上）在最大化/全屏下直接加载时，
@@ -4323,6 +4390,13 @@ function isOutputPreviewNode(nodeData) {
         }
     } catch (e) { /* 忽略，走下面的名称匹配 */ }
 
+    /* ★ 视频节点不算「图片输出预览节点」
+       ------------------------------------------------------------
+       SaveVideo / PreviewVideo 也含 save / preview 字样，
+       但它们返回的是视频文件，画到图片预览区就是一张破图。
+       视频由 _uiVideo 的专用块处理（首帧缩略图 + 播放键）。 */
+    if (t.includes('video')) return false;
+
     return t.includes('saveimage') || t.includes('previewimage')
         || t.includes('saveanimatedwebp') || t.includes('previewmask')
         || t.includes('maskpreview')
@@ -4360,9 +4434,17 @@ function nodeHasRuntimeImage(nodeData, nodeId) {
         const id = (nodeId !== undefined && nodeId !== null) ? nodeId : nodeData?.id;
         if (id === undefined || id === null) return false;
         const wf = (typeof workflow !== 'undefined') ? workflow[id] : null;
+        /* ★ 视频节点不走图片预览区
+           ------------------------------------------------------------
+           SaveVideo / PreviewVideo 返回的是 { images, animated }，
+           内容其实是视频文件。如果这里判成「有图」，节点上会画一块
+           图片预览区，用 <img> 去加载 .mp4 → 显示成破图。
+           视频交给 _uiVideo 的块处理（首帧缩略图 + 播放键）。 */
+        if (wf && (wf._uiVideo || (wf.ui && wf.ui.video))) return false;
         if (wf && (wf._previewUrl || (Array.isArray(wf._previewUrls) && wf._previewUrls.length > 0))) return true;
         /* 内存节点上也可能先一步写好了 */
         const live = (typeof nodeById !== 'undefined') ? nodeById.get(id) : null;
+        if (live && (live._uiVideo || (live.ui && live.ui.video))) return false;
         if (live && (live._previewUrl || (Array.isArray(live._previewUrls) && live._previewUrls.length > 0))) return true;
     } catch (e) { /* 忽略 */ }
     return false;
@@ -4428,6 +4510,49 @@ function getNodeHeight(nodeData, params, inputSlots, outputSlots, nodeId) {
     if (hasPreviewArea(nodeData, nodeId)) {
         h = Math.max(h, base + PREVIEW_HEADER_H + PREVIEW_DEFAULT_H + PREVIEW_PADDING * 2 + PREVIEW_BOTTOM_GAP);
     }
+    /* ★ 有 UI 内容（文本 / 视频 / 音频 / 尺寸）时额外增高
+       ------------------------------------------------------------
+       只在「执行过并且确实拿到了数据」后才加高，
+       否则空节点会凭空多出一块空白。 */
+    const uiExtra = getUiContentHeight(nodeData, nodeId);
+    if (uiExtra > 0) {
+        h += uiExtra;
+    }
+    return h;
+}
+
+/* ============================================================
+ *  UI 内容区的高度
+ * ------------------------------------------------------------
+ * 文本区给固定高度（内部滚动），视频给 16:9 预览高度，
+ * 音频只需一条播放器的高度。同时有多项则累加。
+ * ============================================================ */
+const UI_TEXT_BLOCK_H = 96;     // 文本区高度
+const UI_VIDEO_BLOCK_H = 150;   // 视频预览高度
+const UI_AUDIO_BLOCK_H = 44;    // 音频播放条高度
+const UI_BLOCK_GAP = 6;
+
+function getUiNodeData(nodeData, nodeId) {
+    try {
+        const id = (nodeId !== undefined && nodeId !== null) ? nodeId : nodeData?.id;
+        const live = (id !== undefined && id !== null) ? nodeById.get(id) : null;
+        if (live && live._hasUiContent) return live;
+        const wf = (id !== undefined && id !== null) ? workflow[id] : null;
+        if (wf && wf._hasUiContent) return wf;
+        if (nodeData && nodeData._hasUiContent) return nodeData;
+    } catch (e) { }
+    return null;
+}
+
+function getUiContentHeight(nodeData, nodeId) {
+    if (nodeData?._collapsed) return 0;
+    const d = getUiNodeData(nodeData, nodeId);
+    if (!d) return 0;
+    let h = 0;
+    if (d._uiText) h += UI_TEXT_BLOCK_H + UI_BLOCK_GAP;
+    if (d._uiVideo) h += UI_VIDEO_BLOCK_H + UI_BLOCK_GAP;
+    if (d._uiAudio) h += UI_AUDIO_BLOCK_H + UI_BLOCK_GAP;
+    if (d._uiDims) h += 18 + UI_BLOCK_GAP;
     return h;
 }
 
@@ -5657,7 +5782,7 @@ function buildGraph(workflowData) {
         }
     }
 
-    document.title = 'BLUEBOX ComfyUI 图像生成链路系统 V1.0 — 链路图';
+    document.title = 'BLUEBOX ComfyUI 图像生成链路系统 V0.1 — 链路图';
     workflowNameEl.textContent = workflowName || '未命名工作流';
     buildControls();
     buildPreviews();
@@ -6520,12 +6645,72 @@ wrap.addEventListener('contextmenu', (e) => {
         else if (liveNodeForUrls._previewUrl) urls = [liveNodeForUrls._previewUrl];
         else urls = [];
 
+        /* ★ 视频结果：用 <video> 显示首帧，而不是 <img>
+           ------------------------------------------------------------
+           SaveVideo / PreviewVideo 返回的是 .mp4，如果这里用 <img>
+           去加载，就会走图片解码路径（loadImageDecoded → 缩略图代理），
+           控制台出现「代理取图失败」「CORS 模式加载失败」等一串报错，
+           节点上画出一个破图。
+           这里识别出视频后直接用 <video> 渲染首帧。 */
+        /* ★ 扩展名后面可能是 ?、&、#，也可能直接结束
+           ------------------------------------------------------------
+           ComfyUI 的 /view 地址形如：
+               /view?filename=xxx.mp4&subfolder=video&type=output
+           扩展名后面跟着的是 &，原来只匹配 [?|$] 会漏掉这种情况，
+           于是视频被当成图片送进解码器 —— 控制台报「代理取图失败」。 */
+        const _isVideoUrl = function (u) {
+            return !!u && /\.(mp4|webm|mkv|mov|m4v|avi)([?#&]|$)/i.test(u);
+        };
+
         if (urls.length === 0) {
             const ph = document.createElement('div');
             /* 选文件统一交给下方按钮，这里只做提示 */
             ph.textContent = '暂无图像';
             ph.style.cssText = `color:${cssVar('--text-ghost', 'rgba(255,255,255,0.35)')};font-size:10px;pointer-events:none;`;
             wrap.appendChild(ph);
+        } else if (urls.length === 1 && _isVideoUrl(urls[0])) {
+            /* 单视频：直接用 video 元素（停在首帧，点节点可看大图） */
+            const vid = document.createElement('video');
+            vid.src = urls[0];
+            vid.muted = true;
+            vid.defaultMuted = true;
+            vid.playsInline = true;
+            vid.setAttribute('playsinline', '');
+            vid.preload = 'metadata';
+            vid.draggable = false;
+            vid.style.cssText =
+                'position:absolute;inset:0;width:100%;height:100%;' +
+                'object-fit:contain;object-position:center;display:block;' +
+                'pointer-events:none;user-select:none;background:rgba(0,0,0,0.6);';
+            /* 停在首帧：拿到元数据后 seek 一小步 */
+            vid.addEventListener('loadedmetadata', function () {
+                try { vid.currentTime = 0.05; } catch (e) { }
+            }, { once: true });
+            wrap.appendChild(vid);
+            /* 中央播放键提示 */
+            const pkey = document.createElement('div');
+            pkey.textContent = '▶';
+            pkey.style.cssText =
+                'position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);' +
+                'width:34px;height:34px;border-radius:50%;background:rgba(0,0,0,0.5);' +
+                'color:#fff;font-size:15px;display:flex;align-items:center;' +
+                'justify-content:center;pointer-events:none;';
+            wrap.appendChild(pkey);
+
+            /* ★ 点击预览区 → 打开视频播放弹窗
+               和图片分支一样：拖动结束的那次 click 不触发，
+               避免「按住视频拖节点」时误弹播放器。 */
+            wrap.style.cursor = 'pointer';
+            wrap.title = '单击播放视频';
+            wrap.addEventListener('click', (e) => {
+                e.stopPropagation();
+                if (typeof wasDragged === 'function' && wasDragged(wrap, e)) return;
+                if (typeof showGraphVideoViewer === 'function') {
+                    showGraphVideoViewer(urls[0]);
+                } else {
+                    showGraphZoomWindow(urls[0]);
+                }
+            });
         } else if (urls.length === 1) {
             /* ★ 预览图布局：绝对定位铺满容器 + object-fit:contain。
                为什么不用 max-width/max-height：
@@ -6600,21 +6785,49 @@ wrap.addEventListener('contextmenu', (e) => {
                     'position:absolute;inset:0;width:100%;height:100%;' +
                     'object-fit:contain;object-position:center;display:block;' +
                     'pointer-events:none;user-select:none;';
-                (async () => {
-                    /* ★ 必须有 try/catch 与空值兜底：
-                       loadImageDecoded 在超时情况下会返回 null，
-                       直接读 d.url 会抛 TypeError，成为未处理的 rejection，
-                       表现为该格子永久空白且控制台无信息。 */
-                    try {
-                        const d = await loadImageDecoded(u, node.id);
-                        const finalUrl = d && d.url ? d.url : u;
-                        im.src = finalUrl;
-                    } catch (e) {
-                        console.warn('[预览-多图] 缩略图生成失败，回退原图:', e && e.message);
-                        im.src = u;
-                    }
-                })();
-                cell.appendChild(im);
+                if (_isVideoUrl(u)) {
+                    /* 视频格子：用 video 显示首帧，不走图片解码路径 */
+                    const vid = document.createElement('video');
+                    vid.src = u;
+                    vid.muted = true;
+                    vid.defaultMuted = true;
+                    vid.playsInline = true;
+                    vid.setAttribute('playsinline', '');
+                    vid.preload = 'metadata';
+                    vid.draggable = false;
+                    vid.style.cssText =
+                        'position:absolute;inset:0;width:100%;height:100%;' +
+                        'object-fit:contain;object-position:center;display:block;' +
+                        'pointer-events:none;user-select:none;background:rgba(0,0,0,0.6);';
+                    vid.addEventListener('loadedmetadata', function () {
+                        try { vid.currentTime = 0.05; } catch (e) { }
+                    }, { once: true });
+                    cell.appendChild(vid);
+                    const pk = document.createElement('div');
+                    pk.textContent = '▶';
+                    pk.style.cssText =
+                        'position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);' +
+                        'width:22px;height:22px;border-radius:50%;background:rgba(0,0,0,0.5);' +
+                        'color:#fff;font-size:10px;display:flex;align-items:center;' +
+                        'justify-content:center;pointer-events:none;';
+                    cell.appendChild(pk);
+                } else {
+                    (async () => {
+                        /* ★ 必须有 try/catch 与空值兜底：
+                           loadImageDecoded 在超时情况下会返回 null，
+                           直接读 d.url 会抛 TypeError，成为未处理的 rejection，
+                           表现为该格子永久空白且控制台无信息。 */
+                        try {
+                            const d = await loadImageDecoded(u, node.id);
+                            const finalUrl = d && d.url ? d.url : u;
+                            im.src = finalUrl;
+                        } catch (e) {
+                            console.warn('[预览-多图] 缩略图生成失败，回退原图:', e && e.message);
+                            im.src = u;
+                        }
+                    })();
+                    cell.appendChild(im);
+                }
                 cell.addEventListener('click', (e) => {
                     e.stopPropagation();
                     /* ★ 拖动结束的那次 click 不弹窗
@@ -6715,6 +6928,28 @@ function updatePreviewPositions() {
     for (const node of nodes) {
         const el = node._previewEl;
         if (!el) continue;
+
+        /* ★ 视频节点：移除 DOM 预览窗
+           ------------------------------------------------------------
+           这个 DOM 预览窗是在「hasPreviewArea 为 true」时创建的。
+           而视频数据（_uiVideo）是执行完才写进来的，两者有时间差：
+             1. 节点先拿到 _previewUrl → hasPreviewArea=true → 建 DOM 预览窗
+             2. 随后 applyNodeUiData 写入 _uiVideo → 判定变成 false
+           第 2 步只改了数据，没删 DOM，于是节点上同时存在：
+             · 上方：DOM 预览窗（还画着视频首帧和播放键）
+             · 下方：Canvas 绘制的视频块
+           就是你看到的一大一小两个预览窗。
+           这里在每次刷新布局时把多余的 DOM 摘掉。 */
+        const dn = getUiNodeData(node.data, node.id);
+        if (dn && dn._uiVideo) {
+            el.remove();
+            node._previewEl = null;
+            if (node._uploadBtnEl) {
+                node._uploadBtnEl.remove();
+                node._uploadBtnEl = null;
+            }
+            continue;
+        }
 
         /* 预览与上传按钮要一起显示/隐藏，否则折叠或绕过时
            按钮会孤零零留在画布上 */
@@ -7186,14 +7421,59 @@ async function handleMaskSavedFromEditor(payload) {
         }
 
         const liveNode = nodeById.get(nodeId) || node;
-        const previewUrl = payload.previewImage
-            || (serverName
-                ? COMFYUI_BASE + '/view?filename=' + encodeURIComponent(serverName) + '&subfolder=&type=input'
-                : (payload.image || imgToUpload));
+
+        /* ★ 预览取哪张图
+           ------------------------------------------------------------
+           编辑器返回三种图，这里要的是「用户在编辑器里看到的画面」：
+             · previewImage   原图 + 涂鸦 + 半透明遮罩叠加  ← 最接近屏幕所见
+             · image          原图 + 涂鸦（不含遮罩）
+             · maskAlphaImage 遮罩写进 alpha
+
+           优先用 previewImage。但它是一份 base64 dataURL（大图可能几 MB），
+           直接塞进 <img src> 会每次重建预览都重新解码，节点越多越卡。
+           所以先把它上传成服务器文件，预览用 /view 地址；
+           只有上传失败时才退回 dataURL。
+
+           注意：这里【不覆盖 inputs.image】，
+           那个字段已经在上面用 imgToUpload 写好（主图，后端要用的），
+           预览图只是给眼睛看的，两者不能混。 */
+        let previewUrl;
+        let _previewServerName = null;
+        if (payload.previewImage) {
+            try {
+                _previewServerName = await _uploadDataUrlToComfyUI(payload.previewImage);
+            } catch (pvErr) {
+                console.warn('[handleMaskSavedFromEditor] 预览图上传失败:', pvErr);
+            }
+        }
+        if (_previewServerName) {
+            previewUrl = COMFYUI_BASE + '/view?filename='
+                + encodeURIComponent(_previewServerName) + '&subfolder=&type=input';
+        } else if (payload.previewImage) {
+            /* 上传失败：退回 dataURL，至少能看到结果
+               （大图会慢一点，但比显示未编辑的旧图好） */
+            previewUrl = payload.previewImage;
+        } else if (serverName) {
+            previewUrl = COMFYUI_BASE + '/view?filename='
+                + encodeURIComponent(serverName) + '&subfolder=&type=input';
+        } else {
+            previewUrl = payload.image || imgToUpload;
+        }
 
         liveNode._previewUrl = previewUrl;
         liveNode._previewUrls = [previewUrl];
         wfNode._previewUrl = previewUrl;
+        /* ★ workflow 侧的 _previewUrls 也必须重置
+           ------------------------------------------------------------
+           _buildOnePreview 的取值顺序是「数组优先」：
+               if (_arrWf && _arrWf.length > 0) urls = _arrWf;
+               else if (liveWf._previewUrl)     urls = [liveWf._previewUrl];
+           只写 _previewUrl、不更新 _previewUrls 时，
+           只要该节点执行过一次工作流（数组里已有上次的结果图），
+           旧数组就永远压过刚写入的新地址 ——
+           表现就是「编辑器保存后节点预览还是未编辑的图，
+           必须重新执行工作流才刷新」。 */
+        wfNode._previewUrls = [previewUrl];
         wfNode._editedFrom = 'mask-editor';
         wfNode._editedAt = Date.now();
         buildPreviews();
@@ -7264,12 +7544,63 @@ function pickImageForNode(node) {
                 if (!workflow[nodeId].inputs) workflow[nodeId].inputs = {};
                 workflow[nodeId].inputs.image = serverName;
                 workflow[nodeId]._previewUrl = serverUrl;
+                /* ★ 必须同时覆盖 _previewUrls
+                   ------------------------------------------------------------
+                   预览取值顺序是「数组优先」（见 _buildOnePreview）：
+                       if (_arrWf && _arrWf.length > 0) urls = _arrWf
+                       else if (liveWf._previewUrl)     urls = [..]
+                   只写 _previewUrl 而不动 _previewUrls 时，
+                   只要这个节点之前执行过工作流（数组里已经存着上次的结果图），
+                   数组就永远压过新写入的单张地址 ——
+                   表现为「数据换了、编辑器打开是新图，但节点上的预览一直是旧图」。
+
+                   这里把 workflow 侧的数组也重置成只含新图。 */
+                workflow[nodeId]._previewUrls = [serverUrl];
                 if (Array.isArray(workflow[nodeId].widgets_values)) {
                     const wv = workflow[nodeId].widgets_values;
                     let idx = wv.findIndex(v => v === 'image');
                     if (idx >= 0 && idx + 1 < wv.length) wv[idx + 1] = serverName;
                 }
             }
+            /* ★ 换图时必须解绑旧遮罩
+               ------------------------------------------------------------
+               遮罩编辑器保存后，会把遮罩文件名写进本节点的 mask_file
+               （见 handleMaskSavedFromEditor）。
+               之后在节点上「选择文件上传」换一张新图时，如果不去掉
+               mask_file，后端 load_image() 仍会按优先级取
+                 ① mask_file 指定的旧遮罩 → 命中 → 使用旧的
+               于是新图被套上了【上一张图】的遮罩，
+               表现为「换了图但效果没变 / 遮罩位置对不上」。
+
+               这里在新图上传成功后清空 mask_file，
+               widgets_values 里的对应项也一起清掉，
+               保证后端读不到旧遮罩，回落到「无遮罩」状态。
+
+               ★ 注意：只有 BlueBoxLoadImage / LoadImageMask 这类
+                 带 mask_file 的节点才需要处理，其它节点没有该字段。 */
+            try {
+                const _cls = String((workflow[nodeId] && (workflow[nodeId].class_type || workflow[nodeId].type)) || '').toLowerCase();
+                const _hasMaskField = _cls === 'blueboxloadimage' || _cls === 'loadimagemask';
+                if (_hasMaskField && workflow[nodeId]) {
+                    if (workflow[nodeId].inputs && 'mask_file' in workflow[nodeId].inputs) {
+                        delete workflow[nodeId].inputs.mask_file;
+                    }
+                    const _wv = workflow[nodeId].widgets_values;
+                    if (Array.isArray(_wv)) {
+                        const _mi = _wv.findIndex(v => v === 'mask_file');
+                        if (_mi >= 0 && _mi + 1 < _wv.length) _wv[_mi + 1] = '';
+                    }
+                }
+                /* 内存节点上的参数面板同步清空，避免界面还显示旧遮罩名 */
+                const _live = nodeById.get(nodeId);
+                if (_live && Array.isArray(_live.params)) {
+                    const _p = _live.params.find(x => x.key === 'mask_file');
+                    if (_p) { _p.value = ''; _p.source = 'widgets'; }
+                }
+            } catch (maskClearErr) {
+                console.warn('[pickImageForNode] 清除旧遮罩失败:', maskClearErr);
+            }
+
             buildPreviews();
             render();
             showToast('✅ 已上传并切换: ' + serverName);
@@ -7341,6 +7672,117 @@ let _gridPattern = null;
      这是渲染开销最低的方式（图案只生成一次，之后由 GPU 平铺）。 */
 const GRID_CELL = 32;
 const GRID_MAJOR = 5;
+
+/* ============================================================
+ *  节点磁吸：松开鼠标时把节点【中心】对齐到网格交点
+ * ------------------------------------------------------------
+ * 为什么吸中心而不是左上角：
+ *   节点宽高各不相同（参数多的高、少的矮），
+ *   如果对齐左上角，视觉重心仍然歪着，看起来并不整齐。
+ *   对齐中心之后，同尺寸的节点会排成笔直的一行/一列，
+ *   不同尺寸的也会以中线对齐，整体更规整。
+ *
+ * 只吸附「数字接近网格线」的情况：
+ *   偏离超过半个格子就不硬拉 —— 否则用户想微调位置时
+ *   会被强行拉走，反而更难摆。
+ * ============================================================ */
+/* ============================================================
+ *  左边缘对齐
+ * ------------------------------------------------------------
+ * 规则只有一条：
+ *   拖动节点时，若它与某个【未被选中】节点的左边缘 X 距离
+ *   小于 64px，就把左边缘吸附过去。
+ *
+ * 为什么是左边缘而不是中心：
+ *   节点宽高各不相同，中心对齐之后边缘依旧参差，
+ *   看起来和自己随手摆的没区别。左边缘一致才会形成
+ *   「同一列」的视觉结构 —— 这也是版面整齐最直接的判据。
+ *
+ * 为什么只吸被拖动的节点：
+ *   被拖的是用户当前操作对象，让它跑向静止的参照物符合直觉；
+ *   反过来让静止节点跟着动会很意外。
+ * ============================================================ */
+const SNAP_LEFT_THRESHOLD = 32;   // 左边缘 X 方向 32px 内吸附
+
+/**
+ * 计算左边缘磁吸结果。
+ * @param {object} node        被拖动的基准节点（含 x, width）
+ * @param {Array}  excludeIds  排除的节点 id（选中集合，它们跟着一起动）
+ * @returns {{shiftX:number, targetX:number, snapped:boolean}}
+ */
+function computeLeftSnap(node, excludeIds) {
+    const result = { shiftX: 0, targetX: 0, snapped: false };
+    if (!node || !Array.isArray(nodes)) return result;
+
+    const myLeft = node.x;
+    let best = null;
+    let bestDist = SNAP_LEFT_THRESHOLD;
+
+    for (const other of nodes) {
+        if (!other || other.id === node.id) continue;
+        if (excludeIds && excludeIds.has(other.id)) continue;   // 选中集合跟着一起动，不参与比对
+
+        const dist = Math.abs(other.x - myLeft);
+        if (dist < bestDist) {
+            bestDist = dist;
+            best = other;
+        }
+    }
+
+    if (best) {
+        result.shiftX = best.x - myLeft;
+        result.targetX = best.x;
+        result.snapped = true;
+    }
+    return result;
+}
+
+/* ---- 对齐线高亮：吸附发生后短暂画一条竖线 ---- */
+let _alignLineX = null;
+let _alignLineTimer = 0;
+
+function flashAlignLine(x) {
+    _alignLineX = x;
+    clearTimeout(_alignLineTimer);
+    _alignLineTimer = setTimeout(function () {
+        _alignLineX = null;
+        try { render(); } catch (e) { }
+    }, 170);
+}
+
+/** 在所有节点之后画对齐线（覆盖在最上层） */
+function drawAlignLine(ctx, viewW, viewH) {
+    if (_alignLineX === null) return;
+
+    /* ★ 颜色跟着背景明暗走，只用黑或白
+       ------------------------------------------------------------
+       固定蓝色在浅色主题上对比度够，但在某些深色/彩色背景下
+       会和网格线、节点边界糊在一起，反而不容易看清。
+       直接按画布背景的相对亮度二选一：
+         亮背景 → 黑线；暗背景 → 白线。
+       始终保证足够对比，不依赖主题配色。 */
+    let stroke = 'rgba(255, 255, 255, 0.95)';
+    try {
+        const bgRaw = cssVar('--bg-app', '#1a1a1a');
+        const bg = parseColor(bgRaw);
+        if (bg && typeof luminance === 'function' && luminance(bg) >= 0.5) {
+            stroke = 'rgba(0, 0, 0, 0.85)';
+        }
+    } catch (e) { }
+
+    ctx.save();
+    ctx.strokeStyle = stroke;
+    ctx.lineWidth = 2 / (transform.scale || 1);
+    ctx.setLineDash([8 / (transform.scale || 1), 6 / (transform.scale || 1)]);
+    const invScale = 1 / (transform.scale || 1);
+    const top = -transform.offsetY * invScale;
+    const bottom = top + viewH * invScale;
+    ctx.beginPath();
+    ctx.moveTo(_alignLineX, top);
+    ctx.lineTo(_alignLineX, bottom);
+    ctx.stroke();
+    ctx.restore();
+}
 
 function getGridPattern() {
     if (_gridPattern) return _gridPattern;
@@ -7866,6 +8308,272 @@ function drawSingleNode(ctx, node) {
         ctx.lineWidth = 1;
         ctx.strokeRect(pvX + 0.5, imgTop + 0.5, pvW - 1, pvH - 1);
     }
+
+    /* ★ 非图片类的 UI 内容：文本 / 尺寸 / 视频 / 音频
+       ------------------------------------------------------------
+       这些数据来自官方节点的 ui 字段（见 applyNodeUiData）。
+       画在节点内容区的末尾，随内容种类累加高度。 */
+    drawNodeUiBlocks(ctx, node, x, width);
+}
+
+/* ============================================================
+ *  绘制节点上的 UI 内容块（文本 / 尺寸 / 视频 / 音频）
+ * ------------------------------------------------------------
+ * 数据来自执行结果里官方节点的 ui 字段，由 applyNodeUiData 写入。
+ * 只有「执行过且确实有数据」的节点才会画这些东西。
+ *
+ * 绘制顺序跟随高度计算 getUiContentHeight 的累加顺序，
+ * 两者必须保持一致，否则会出现重叠或空白。
+ * ============================================================ */
+/* ============================================================
+ *  视频首帧缩略图缓存
+ * ------------------------------------------------------------
+ * 链路图是 Canvas 渲染，不能直接放 <video>。想在节点上看到画面，
+ * 只能把视频加载到一个隐藏的 <video> 里，seek 到首帧，
+ * 再 drawImage 到离屏 canvas 上。
+ *
+ * 这个过程是异步的：第一次调用时返回未就绪，等加载完再触发一次
+ * render()，节点上就会出现首帧。
+ * 结果按 URL 缓存，避免每帧都重新解码。
+ * ============================================================ */
+const _videoThumbCache = new Map();   // url -> { img, ready, loading }
+
+function getVideoThumb(url) {
+    if (!url) return null;
+    const cached = _videoThumbCache.get(url);
+    if (cached) return cached;
+
+    const rec = { img: null, ready: false, loading: true };
+    _videoThumbCache.set(url, rec);
+
+    try {
+        const v = document.createElement('video');
+        v.crossOrigin = 'anonymous';
+        v.muted = true;
+        v.playsInline = true;
+        v.preload = 'auto';
+        v.src = url;
+
+        let finished = false;
+        const done = function (ok) {
+            if (finished) return;
+            finished = true;
+            rec.loading = false;
+            if (!ok) return;
+            try {
+                const c = document.createElement('canvas');
+                c.width = v.videoWidth || 320;
+                c.height = v.videoHeight || 180;
+                const cx = c.getContext('2d');
+                cx.drawImage(v, 0, 0, c.width, c.height);
+                rec.img = c;
+                rec.ready = true;
+                /* 首帧拿到 → 重绘一次让节点上显示出来 */
+                try { render(); } catch (e) { }
+            } catch (err) {
+                console.warn('[视频缩略图] 绘制失败:', err);
+            }
+            try { v.removeAttribute('src'); v.load(); } catch (e) { }
+        };
+
+        /* 加载到能定位首帧就够，不需要等整个视频下完 */
+        v.addEventListener('loadeddata', function () {
+            try { v.currentTime = 0.05; } catch (e) { }
+        }, { once: true });
+        v.addEventListener('seeked', function () { done(true); }, { once: true });
+        v.addEventListener('error', function () { done(false); }, { once: true });
+
+        /* 超时兜底：8 秒还没出来就放弃，避免卡住 */
+        setTimeout(function () { if (!finished) done(false); }, 8000);
+        v.load();
+    } catch (e) {
+        rec.loading = false;
+    }
+    return rec;
+}
+
+function drawNodeUiBlocks(ctx, node, x, width) {
+    const d = getUiNodeData(node.data, node.id);
+    if (!d) return;
+    if (node.data?._collapsed) return;
+
+    const scale = transform.scale || 1;
+    const showText = scale >= TEXT_HIDE_SCALE;
+
+    /* 内容区起点：节点底边往上留出各块高度 */
+    const pad = PREVIEW_PADDING;
+    const bx = x + pad;
+    const bw = width - pad * 2;
+
+    let cursorY = node.y + node.height - BOTTOM_MARGIN - getUiContentHeight(node.data, node.id);
+    if (cursorY < node.y + HEADER_HEIGHT) cursorY = node.y + HEADER_HEIGHT;
+
+    const drawBlockBorder = function (top, h) {
+        ctx.strokeStyle = cssVar('--border-soft', 'rgba(255,255,255,0.08)');
+        ctx.lineWidth = 1;
+        ctx.strokeRect(bx + 0.5, top + 0.5, bw - 1, h - 1);
+    };
+
+    /* ---- 尺寸信息 ---- */
+    if (d._uiDims) {
+        const dimH = 18;
+        ctx.fillStyle = cssVar('--bg-preview-header', 'rgba(255,255,255,0.05)');
+        ctx.fillRect(bx, cursorY, bw, dimH);
+        if (showText) {
+            ctx.fillStyle = cssVar('--text-soft', 'rgba(255,255,255,0.75)');
+            ctx.font = 'bold 10px -apple-system, sans-serif';
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'middle';
+            ctx.fillText('📐 ' + d._uiDims[0] + ' × ' + d._uiDims[1], bx + 6, cursorY + dimH / 2);
+        }
+        drawBlockBorder(cursorY, dimH);
+        cursorY += dimH + UI_BLOCK_GAP;
+    }
+
+    /* ---- 文本 ---- */
+    if (d._uiText) {
+        const txH = UI_TEXT_BLOCK_H;
+        ctx.fillStyle = cssVar('--bg-preview', 'rgba(0,0,0,0.35)');
+        ctx.fillRect(bx, cursorY, bw, txH);
+        if (showText) {
+            ctx.save();
+            ctx.beginPath();
+            ctx.rect(bx, cursorY, bw, txH);
+            ctx.clip();
+            ctx.fillStyle = cssVar('--text-soft', 'rgba(255,255,255,0.85)');
+            ctx.font = '10px ui-monospace, Menlo, Consolas, monospace';
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'top';
+            /* 手动折行：画布没有自动换行，按字符宽度切 */
+            const lineH = 13;
+            const maxW = bw - 12;
+            const raw = String(d._uiText);
+            let line = '';
+            let ty = cursorY + 6;
+            for (let ci = 0; ci < raw.length; ci++) {
+                const ch = raw[ci];
+                if (ch === '\n') {
+                    ctx.fillText(line, bx + 6, ty);
+                    line = ''; ty += lineH;
+                    if (ty > cursorY + txH - lineH) break;
+                    continue;
+                }
+                const test = line + ch;
+                if (ctx.measureText(test).width > maxW && line) {
+                    ctx.fillText(line, bx + 6, ty);
+                    line = ch; ty += lineH;
+                    if (ty > cursorY + txH - lineH) break;
+                } else {
+                    line = test;
+                }
+            }
+            if (line && ty <= cursorY + txH - lineH) ctx.fillText(line, bx + 6, ty);
+            ctx.restore();
+        }
+        drawBlockBorder(cursorY, txH);
+        cursorY += txH + UI_BLOCK_GAP;
+    }
+
+    /* ---- 视频 ---- */
+    if (d._uiVideo) {
+        const vH = UI_VIDEO_BLOCK_H;
+        ctx.fillStyle = cssVar('--bg-preview', 'rgba(0,0,0,0.5)');
+        ctx.fillRect(bx, cursorY, bw, vH);
+
+        /* 尝试画视频首帧缩略图
+           ------------------------------------------------------------
+           注意 rec.img 是我们自己创建的 <canvas>，不是 <img>：
+           canvas 没有 naturalWidth/naturalHeight，只有 width/height。
+           之前判定条件写成 thumb.img.naturalWidth > 0，对 canvas 恒为
+           undefined → 永远画不出首帧，节点上只剩一个空黑框和播放键。 */
+        const thumb = getVideoThumb(d._uiVideo);
+        let drewThumb = false;
+        if (thumb && thumb.ready && thumb.img) {
+            try {
+                const imgEl = thumb.img;
+                const iw = imgEl.width || imgEl.naturalWidth || 0;
+                const ih = imgEl.height || imgEl.naturalHeight || 0;
+                if (iw > 0 && ih > 0) {
+                    ctx.save();
+                    ctx.beginPath();
+                    ctx.rect(bx, cursorY, bw, vH);
+                    ctx.clip();
+                    /* contain 等比放入，不拉伸变形 */
+                    const sc = Math.min(bw / iw, vH / ih);
+                    const dw = iw * sc, dh = ih * sc;
+                    ctx.drawImage(imgEl, bx + (bw - dw) / 2, cursorY + (vH - dh) / 2, dw, dh);
+                    ctx.restore();
+                    drewThumb = true;
+                }
+            } catch (e) {
+                drewThumb = false;
+                console.warn('[视频缩略图] 绘制到节点失败:', e && e.message);
+            }
+        }
+
+        if (showText) {
+            ctx.fillStyle = 'rgba(255,255,255,0.9)';
+            ctx.font = 'bold 24px -apple-system, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            /* 首帧画上了 → 中央叠一个半透明播放键；没画上 → 只显示播放键占位 */
+            if (drewThumb) {
+                ctx.fillStyle = 'rgba(0,0,0,0.45)';
+                ctx.beginPath();
+                ctx.arc(bx + bw / 2, cursorY + vH / 2, 18, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.fillStyle = 'rgba(255,255,255,0.95)';
+                ctx.font = 'bold 20px -apple-system, sans-serif';
+                ctx.fillText('▶', bx + bw / 2 + 1, cursorY + vH / 2);
+            } else {
+                ctx.fillStyle = 'rgba(255,255,255,0.85)';
+                ctx.fillText('▶', bx + bw / 2, cursorY + vH / 2 - 6);
+                ctx.font = '8px -apple-system, sans-serif';
+                ctx.fillStyle = 'rgba(255,255,255,0.55)';
+                ctx.fillText('视频（点击节点预览）', bx + bw / 2, cursorY + vH / 2 + 16);
+            }
+
+            /* ★ 底部常驻提示：双击打开视频
+               ------------------------------------------------------------
+               首帧是静态画面，用户看不出「这里其实可以播放」。
+               在底部压一条半透明提示带，明确告诉他怎么操作。
+               无论首帧有没有画上都显示，避免只在异常时才出现。 */
+            const hintH = 16;
+            ctx.fillStyle = 'rgba(0,0,0,0.55)';
+            ctx.fillRect(bx, cursorY + vH - hintH, bw, hintH);
+
+            ctx.fillStyle = 'rgba(255,255,255,0.85)';
+            ctx.font = 'bold 9px -apple-system, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText('🖱 双击打开视频', bx + bw / 2, cursorY + vH - hintH / 2);
+        }
+        drawBlockBorder(cursorY, vH);
+        cursorY += vH + UI_BLOCK_GAP;
+    }
+
+    /* ---- 音频 ---- */
+    if (d._uiAudio) {
+        const aH = UI_AUDIO_BLOCK_H;
+        ctx.fillStyle = cssVar('--bg-preview', 'rgba(0,0,0,0.4)');
+        ctx.fillRect(bx, cursorY, bw, aH);
+        if (showText) {
+            ctx.fillStyle = 'rgba(255,255,255,0.85)';
+            ctx.font = 'bold 14px -apple-system, sans-serif';
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'middle';
+            ctx.fillText('♪', bx + 8, cursorY + aH / 2);
+            ctx.font = '9px -apple-system, sans-serif';
+            ctx.fillStyle = 'rgba(255,255,255,0.45)';
+            /* 画一条静态波形示意 */
+            for (let i = 0; i < 24; i++) {
+                const bh = 4 + ((i * 7) % 12);
+                ctx.fillRect(bx + 24 + i * ((bw - 34) / 24), cursorY + aH / 2 - bh / 2, 2, bh);
+            }
+        }
+        drawBlockBorder(cursorY, aH);
+        cursorY += aH + UI_BLOCK_GAP;
+    }
 }
 
 let _nodePreviewCache = {};
@@ -8164,6 +8872,9 @@ function render() {
 
     /* ★ 框选矩形画在节点之上，方便看清框住了哪些 */
     drawMarquee(ctx);
+
+    /* 左边缘对齐线：吸附发生后短暂显示，让用户看到「确实被吸住了」 */
+    if (typeof drawAlignLine === 'function') drawAlignLine(ctx, w, h);
 
     /* forward link 拖拽线 */
     if (dragState?.type === 'link') {
@@ -10287,6 +10998,25 @@ function renderPluginMenu() {
         title.style.cssText = 'flex:1;text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:400;font-size:12px;color:' + cssVar('--text-param-label', 'rgba(255,255,255,0.5)') + ';';
         pluginMenuHeader.appendChild(title);
         pluginMenuSearch.classList.add('show');
+        /* ★ 进入插件节点列表后自动聚焦搜索框
+           ------------------------------------------------------------
+           这里是被「点击插件名」触发的，处理函数跑在 click 事件里。
+           如果马上 focus()，紧接着的默认行为会把焦点交还给被点的元素，
+           输入框光标不显示，用户根本注意不到这里有个搜索框，
+           还得再点一下才能打字。
+
+           用 rAF + setTimeout(0) 等在事件流之后再聚焦。 */
+        const _focusPluginSearch = function () {
+            try {
+                pluginMenuSearch.focus();
+                const _l = (pluginMenuSearch.value || '').length;
+                pluginMenuSearch.setSelectionRange(_l, _l);
+            } catch (e) { }
+        };
+        requestAnimationFrame(function () {
+            _focusPluginSearch();
+            setTimeout(_focusPluginSearch, 0);
+        });
         const allNodesOfPlugin = _pluginIndex[_currentPlugin] || [];
         const nodesOfPlugin = filterPluginNodes(allNodesOfPlugin, pluginMenuSearch.value);
         if (nodesOfPlugin.length === 0) {
@@ -11362,6 +12092,17 @@ canvas.addEventListener('mousedown', function(e) {
 
         const node = getNodeAt(e.clientX, e.clientY);
         if (node) {
+            /* ★ 双击视频节点 → 直接播放
+               ------------------------------------------------------------
+               视频首帧是画在 canvas 上的，没有 DOM 元素可以挂点击事件，
+               所以在 canvas 的双击命中检测里拦截：
+               如果这个节点的 UI 数据里有视频地址，就打开播放器，
+               而不是只做 focusOnNode。其它节点保持原来的聚焦行为。 */
+            const _dn = getUiNodeData(node.data, node.id);
+            if (_dn && _dn._uiVideo && typeof showGraphVideoViewer === 'function') {
+                showGraphVideoViewer(_dn._uiVideo);
+                return;
+            }
             focusOnNode(node);
         } else {
             showNodePickerAt(e.clientX, e.clientY);
@@ -11550,6 +12291,26 @@ function _onCanvasMouseMove(e) {
                 workflow[node.id].pos = [node.x, node.y];
             }
         }
+
+        /* ★ 拖动过程中实时预判对齐
+           ------------------------------------------------------------
+           一进入吸附范围就立刻画出对齐线，用户看到「可以放手了」，
+           不用靠松手 → 发现没对齐 → 再拖 来回试。
+           这个线是【预览】：松手时才真正把节点移过去。 */
+        if (dragState.moved && typeof computeLeftSnap === 'function') {
+            const baseNode = nodeById.get(dragState.nodeId);
+            if (baseNode) {
+                const excludeIds = new Set();
+                if (dragState.group && dragState.group.length > 1) {
+                    for (const g of dragState.group) excludeIds.add(g.id);
+                }
+                const preview = computeLeftSnap(baseNode, excludeIds);
+                _alignLineX = preview.snapped ? preview.targetX : null;
+            }
+        } else {
+            _alignLineX = null;
+        }
+
         render();
         return;
     }
@@ -11900,7 +12661,49 @@ function _onCanvasMouseUp(e) {
         return;
     }
 
-    if (dragState?.type === 'node') { dragState = null; _draggingNodeId = null; render(); return; }
+    if (dragState?.type === 'node') {
+        /* ★ 松手时做「左边缘对齐」
+           ------------------------------------------------------------
+           只在真正拖动过（moved）时对齐：单纯点一下不该挪动节点。
+           多选整体拖动时，以被按住的节点为基准算偏移，
+           再把同样的偏移应用到整个选区 —— 相对位置保持不变。
+           被选中的节点不参与比对（它们跟着一起动，不该被自己对齐）。 */
+        if (dragState.moved && typeof computeLeftSnap === 'function') {
+            const baseNode = nodeById.get(dragState.nodeId);
+            if (baseNode) {
+                const excludeIds = new Set();
+                if (dragState.group && dragState.group.length > 1) {
+                    for (const g of dragState.group) excludeIds.add(g.id);
+                }
+                const snap = computeLeftSnap(baseNode, excludeIds);
+                /* 先清掉拖动期间的预览线，避免松手后残留 */
+                _alignLineX = null;
+                if (snap.snapped && snap.shiftX !== 0) {
+                    if (dragState.group && dragState.group.length > 1) {
+                        for (const g of dragState.group) {
+                            const nn = nodeById.get(g.id);
+                            if (!nn) continue;
+                            nn.x += snap.shiftX;
+                            if (workflow[nn.id]) workflow[nn.id].pos = [nn.x, nn.y];
+                        }
+                    } else {
+                        baseNode.x += snap.shiftX;
+                        if (workflow[baseNode.id]) workflow[baseNode.id].pos = [baseNode.x, baseNode.y];
+                    }
+                    /* 吸附完成：蓝线闪一下，确认「已经对齐了」 */
+                    if (typeof flashAlignLine === 'function') {
+                        flashAlignLine(snap.targetX);
+                    }
+                } else {
+                    _alignLineX = null;
+                }
+            }
+        }
+        dragState = null;
+        _draggingNodeId = null;
+        render();
+        return;
+    }
     /* ★ 框选结束：把矩形内（或与之相交）的节点加入选区 */
     if (dragState?.type === 'marquee') {
         applyMarqueeSelection(dragState);
@@ -12075,7 +12878,22 @@ function showReleaseNodePicker(dragType, filterSide, screenX, screenY, connInfo)
     nodePicker.style.left = left + 'px';
     nodePicker.style.top = top + 'px';
     nodePicker.style.transform = 'none';
-    nodePickerInput.focus();
+    /* ★ 与 showNodePickerAt 同样的延迟聚焦
+       ------------------------------------------------------------
+       这个弹窗由「拖拽连线松手」触发，处理函数跑在 mouseup 里。
+       立即 focus() 会被随后的默认焦点行为覆盖，
+       用户必须再点一下输入框才能开始搜索。 */
+    const _focusReleaseInput = function () {
+        try {
+            nodePickerInput.focus();
+            const _len = (nodePickerInput.value || '').length;
+            nodePickerInput.setSelectionRange(_len, _len);
+        } catch (e) { }
+    };
+    requestAnimationFrame(function () {
+        _focusReleaseInput();
+        setTimeout(_focusReleaseInput, 0);
+    });
     document.getElementById('menuBackdrop').classList.add('show');
 }
 
@@ -12355,7 +13173,31 @@ function showNodePickerAt(screenX, screenY) {
     nodePicker.style.left = left + 'px';
     nodePicker.style.top = top + 'px';
 
-    nodePickerInput.focus();
+    /* ★ 自动聚焦输入框
+       ------------------------------------------------------------
+       这里是在 mousedown 里被调用的。如果在当前这一刻直接 focus()，
+       浏览器随后会把 mousedown→mouseup→click 这套默认行为走完，
+       焦点被重新交给画布 canvas，输入框的光标就消失了 ——
+       用户必须再点一下输入框才能打字。
+
+       所以必须等这一轮事件流程结束再聚焦：
+         · requestAnimationFrame 等一帧（DOM 已经显示出来）
+         · 再用 setTimeout(0) 兜底，避免个别浏览器把 rAF 排在
+           click 之前执行
+       两段式看起来啰嗦，但这是「让焦点稳定落在输入框」最可靠的做法。 */
+    const _focusPickerInput = function () {
+        try {
+            nodePickerInput.focus();
+            /* 光标放到末尾（此时通常是空的，等价于开始输入） */
+            const _len = (nodePickerInput.value || '').length;
+            nodePickerInput.setSelectionRange(_len, _len);
+        } catch (e) { }
+    };
+    requestAnimationFrame(function () {
+        _focusPickerInput();
+        setTimeout(_focusPickerInput, 0);
+    });
+
     document.getElementById('menuBackdrop').classList.add('show');
 }
 
@@ -13002,17 +13844,47 @@ function sanitizeWorkflowForSubmit(wf, opts) {
                 const base = m[1];
                 const n = parseInt(m[2], 10);
                 if (!grouped[base]) grouped[base] = [];
-                grouped[base].push({ n, val: copy.inputs[k] });
+                grouped[base].push({ n: n, val: copy.inputs[k], key: k });
             }
             for (const k in copy.inputs) {
                 if (/\.(?:[a-zA-Z_]+_)?\d+$/.test(k) && _isAutogrowKey(copy.inputs, k)) delete copy.inputs[k];
             }
+            /* ★ Autogrow 的提交格式必须是【嵌套 dict】
+               ------------------------------------------------------------
+               ComfyUI 的 v3 节点（如 MiniMaxH3ReferenceToVideo）用
+               io.Autogrow 声明动态端口，期望收到的是：
+                   "ref_images": { "ref_image_0": [node,0], "ref_image_1": ... }
+               而不是把点号展开成扁平键 "ref_images.ref_image_0"。
+
+               如果提交扁平键，服务端会把整个键当成关键字参数名传给
+               execute()，直接报：
+                   TypeError: xxx.execute() got an unexpected keyword
+                   argument 'ref_images.image_0'
+
+               所以这里按 base 分组，把每组的键收进一个子对象。 */
             for (const base in grouped) {
                 grouped[base].sort((a, b) => a.n - b.n);
+                /* ★ 后缀必须从【原始键名】里取
+                   ------------------------------------------------------------
+                   _autogrowSuffix(copy.inputs, base) 是去 inputs 里找
+                   "base.xxx_N" 形式的键来推断前缀，但上一步已经把那些键删了，
+                   它会永远返回默认值 'image_' —— 对 ref_image_ 这种前缀
+                   就生成错键名，服务端依然报错。
+                   这里直接用分组时保存的原始键名取前缀。 */
+                const firstKey = grouped[base][0] && grouped[base][0].key;
+                let sfx = null;
+                if (firstKey) {
+                    const rest = firstKey.slice(base.length + 1);   // 去掉 "base."
+                    const tm = /^(.*_)\d+$/.exec(rest);
+                    if (tm && tm[1]) sfx = tm[1];
+                }
+                if (!sfx) sfx = _autogrowSuffix(copy.inputs, base);
+
+                const childObj = {};
                 grouped[base].forEach((item, i) => {
-                    const _sfx = _autogrowSuffix(copy.inputs, base);
-                    copy.inputs[base + '.' + _sfx + i] = item.val;
+                    childObj[sfx + i] = item.val;
                 });
+                copy.inputs[base] = childObj;
             }
             // ★ 不再删空字符串：STRING 类必需输入允许为空，键必须存在
         }
@@ -13536,8 +14408,30 @@ function pollGraphResult(promptId, btn) {
                 if (!out) continue;
 
                 // 1) 标准图片输出（SaveImage / PreviewImage / BlueBoxBridge 等）
+                //    ★ 带 animated=true 标记的才是视频（SaveVideo/PreviewVideo 的
+                //      ui.PreviewVideo 格式），不能进图片预览列表，
+                //      否则会被当成图片渲染成一个破图占位。
+                //
+                //    ★ 关键：必须判断【值】而不是【键是否存在】
+                //    ------------------------------------------------------------
+                //    ComfyUI 的 PreviewImage.as_dict() 无条件返回
+                //        { "images": [...], "animated": (self.animated,) }
+                //    节点没动画时这个字段是 (False,) —— 键存在，但值是假。
+                //    官方 PreviewMask 正是继承 PreviewImage，
+                //    所以「预览遮罩」也会带一个 (False,)。
+                //    旧写法只看键是否存在，于是遮罩预览被当成视频播放，
+                //    中央窗口显示成播放器而不是黑白遮罩图。
+                const _truthyAnimated = function (v) {
+                    if (v === undefined || v === null) return false;
+                    if (Array.isArray(v)) {
+                        return v.length > 0 && !!v[0];
+                    }
+                    return !!v;
+                };
+                const _isAnimatedOut = _truthyAnimated(out.animated)
+                    || (out.ui && _truthyAnimated(out.ui.animated));
                 const imgs = out.images;
-                if (imgs) {
+                if (imgs && !_isAnimatedOut) {
                     for (const img of imgs) {
                         images.push({
                             nodeId,
@@ -13584,6 +14478,164 @@ function pollGraphResult(promptId, btn) {
                 if (bB64 && !_cbFn) {
                     images.push({ nodeId, url: `data:${bMime};base64,${bB64}` });
                 }
+
+                /* ★ 收集非图片类的 UI 数据（文本 / 视频 / 音频 / 尺寸）
+                   ------------------------------------------------------------
+                   ComfyUI 官方节点统一通过 ui 字段回传结果，实测用到 8 种键：
+                     images(已处理) / text / videos / animated / audio / dims / result / files
+                   PreviewAny 这类「把任意值当文本预览」的节点只返回 ui.text，
+                   以前完全被忽略，执行完节点上什么都不显示。
+                   这里把其余类型一并收集，交给 applyNodeUiData 落到节点上。 */
+                try {
+                    const ui = out.ui || out;
+                    const uiData = {};
+
+                    /* 文本：可能是字符串，也可能是只有一个元素的数组 */
+                    const rawText = (out.text !== undefined) ? out.text
+                                  : (ui.text !== undefined) ? ui.text : undefined;
+                    if (rawText !== undefined && rawText !== null) {
+                        const tv = Array.isArray(rawText) ? rawText[0] : rawText;
+                        if (tv !== undefined && tv !== null && String(tv).length > 0) {
+                            uiData.text = String(tv);
+                        }
+                    }
+
+                    /* 尺寸：官方按 [width, height] 返回 */
+                    const rawDims = (ui.dims !== undefined) ? ui.dims : out.dims;
+                    if (Array.isArray(rawDims) && rawDims.length >= 2) {
+                        uiData.dims = [rawDims[0], rawDims[1]];
+                    }
+
+                    /* 视频 / 动图：形如 [{filename, subfolder, type}] 或文件名数组，
+                       统一拼成 /view 地址（和图片一致） */
+                    const collectMedia = function (src) {
+                        if (!src) return null;
+                        const arr = Array.isArray(src) ? src : [src];
+                        for (const v of arr) {
+                            if (!v) continue;
+                            if (typeof v === 'string') {
+                                if (!v) continue;
+                                /* 已是完整路径/data URL 就直接用 */
+                                if (/^(https?:|data:|blob:)/.test(v)) return v;
+                                return COMFYUI_BASE + '/view?filename=' + encodeURIComponent(v)
+                                    + '&subfolder=&type=output';
+                            }
+                            if (v.filename) {
+                                return COMFYUI_BASE + '/view?filename=' + encodeURIComponent(v.filename)
+                                    + '&subfolder=' + encodeURIComponent(v.subfolder || '')
+                                    + '&type=' + (v.type || 'output');
+                            }
+                        }
+                        return null;
+                    };
+
+                    /* ★ 视频结果藏在 images 里
+                       ------------------------------------------------------------
+                       ComfyUI 的 SaveVideo / PreviewVideo 节点用
+                       ui.PreviewVideo 返回，序列化后是：
+                           { "images": [...], "animated": (true,) }
+                       也就是说视频文件和图片走同一个 images 字段，
+                       只是多了一个 animated 标记。
+
+                       ★ 注意判断的是【值】而不是【键】：
+                       PreviewImage / PreviewMask 会无条件带上
+                           { "animated": (False,) }
+                       键一直存在，值才是真伪。只看键会把「预览遮罩」
+                       误判成视频，中央窗口变成播放器。 */
+                    const isAnimated = _truthyAnimated(ui.animated)
+                        || _truthyAnimated(out.animated);
+                    if (isAnimated) {
+                        const vidSrc = collectMedia(ui.images || out.images
+                            || ui.videos || out.videos);
+                        if (vidSrc) uiData.video = vidSrc;
+                    }
+
+                    /* 非 images 形式的视频（少数自定义节点直接给 videos 键） */
+                    if (!uiData.video) {
+                        const vidUrl = collectMedia(ui.videos || out.videos);
+                        if (vidUrl) uiData.video = vidUrl;
+                    }
+                    const audUrl = collectMedia(ui.audio || out.audio);
+                    if (audUrl) uiData.audio = audUrl;
+
+                    /* 视频文件不要再进图片预览列表，否则会显示成破图 */
+                    if (uiData.video) {
+                        uiData.skipImagePreview = true;
+                    }
+
+                    /* ★ 3D 结果：链路图是 Canvas 渲染，画不了三维模型
+                       ------------------------------------------------------------
+                       官方 Load3D / Preview3D / Preview3DAdvanced /
+                       PreviewGaussianSplat / PreviewPointCloud / SaveGLB /
+                       Save3DAdvanced / SaveGaussianSplat / SavePointCloud
+                       都会返回 3d 字段（Saved3DModels 格式）：
+                           { "3d": [{filename,...}], "camera_info": [...], "model_3d_info": [...] }
+
+                       与其让节点显示成一片空白（用户以为执行失败），
+                       不如明确标出「这里有 3D 结果，请在 ComfyUI 原生界面查看」。
+                       这里只做提示，不解析模型数据。 */
+                    const _has3d = (out['3d'] !== undefined) || (ui['3d'] !== undefined)
+                        || Array.isArray(out.model_3d_info) || Array.isArray(ui.model_3d_info);
+                    if (_has3d && !uiData.text) {
+                        uiData.text = '🧊 3D 结果\n请在 ComfyUI 原生界面查看';
+                    }
+
+                    /* ★ 未知 UI 字段诊断（只在控制台提示，不打扰用户）
+                       ------------------------------------------------------------
+                       官方与自家插件的格式都已覆盖，但如果以后 ComfyUI 升级
+                       新增了字段，或者插件加了新的 UI 输出，
+                       这里会打印出来，方便第一时间发现「哪个节点没适配」。
+                       只记录一次，避免刷屏。 */
+                    try {
+                        const KNOWN_UI_KEYS = {
+                            /* 官方通用字段 */
+                            images: 1, text: 1, audio: 1, animated: 1, video: 1,
+                            videos: 1, dims: 1, result: 1, files: 1,
+                            skipImagePreview: 1, '3d': 1, camera_info: 1,
+                            model_3d_info: 1,
+                            /* BlueBoxLoadImage / AllPreview / ColorCalibrator */
+                            out_size: 1, preview_size: 1, mask_overlay: 1,
+                            /* BlueBox 对比节点（comparison_nodes.py）
+                               它不用标准 images 字段，而是把两张图分别放成
+                               a_preview_* / b_preview_*，外加 orig_url 供右键下载。
+                               这些目前链路图不渲染，但必须先登记为「已知」，
+                               否则每次执行都会刷一条「未适配字段」的警告。 */
+                            a_preview_filename: 1, a_preview_size: 1,
+                            a_orig_url: 1, a_orig_size: 1,
+                            b_preview_filename: 1, b_preview_size: 1,
+                            b_orig_url: 1, b_orig_size: 1,
+                            subfolder: 1, type: 1,
+                        };
+                        const _unknown = [];
+                        const _scan = function (obj) {
+                            if (!obj || typeof obj !== 'object') return;
+                            for (const k in obj) {
+                                if (!KNOWN_UI_KEYS[k]) _unknown.push(k);
+                            }
+                        };
+                        _scan(ui);
+                        _scan(out);
+                        if (_unknown.length > 0) {
+                            window._unknownUiReported = window._unknownUiReported || {};
+                            const sig = nodeId + ':' + _unknown.join(',');
+                            if (!window._unknownUiReported[sig]) {
+                                window._unknownUiReported[sig] = 1;
+                                console.warn(
+                                    '[UI] 未适配的字段',
+                                    '节点=' + nodeId,
+                                    '类型=' + (node.data?.class_type || node.data?.type || '?'),
+                                    '字段=' + _unknown.join(', ')
+                                );
+                            }
+                        }
+                    } catch (diagErr) { }
+
+                    if (Object.keys(uiData).length > 0) {
+                        applyNodeUiData(nodeId, uiData);
+                    }
+                } catch (uiErr) {
+                    console.warn('[执行结果] 解析 UI 数据失败:', uiErr);
+                }
             }
             if (images.length === 0) {
                 showToast('✅ 完成（本次无预览输出，图片已写入磁盘）');
@@ -13610,6 +14662,52 @@ function pollGraphResult(promptId, btn) {
             }
         } catch (e) {}
     }, 1000);
+}
+
+/* ============================================================
+ *  把官方节点的 UI 数据写到节点上
+ * ------------------------------------------------------------
+ * ComfyUI 官方节点通过执行结果的 ui 字段回传可视化数据，实测用到：
+ *   images   图片      —— 由原有预览区处理
+ *   text     文本/JSON —— PreviewAny、ShowText 等
+ *   videos   视频
+ *   animated 动图
+ *   audio    音频
+ *   dims     尺寸 [w,h]
+ *
+ * 这里只负责「写入节点数据 + 触发重绘」，具体怎么画由渲染侧按类型处理。
+ * 写两份：内存节点（立即生效）和 workflow（持久化，切走再切回仍在）。
+ * ============================================================ */
+function applyNodeUiData(nodeId, uiData) {
+    if (!nodeId || !uiData) return;
+
+    const apply = function (obj) {
+        if (!obj) return;
+        if (uiData.text !== undefined) obj._uiText = uiData.text;
+        if (uiData.video !== undefined) {
+            obj._uiVideo = uiData.video;
+            /* ★ 视频节点必须清掉残留的图片预览地址
+               ------------------------------------------------------------
+               其它路径（showGraphResult / executed 事件）会给节点写
+               _previewUrl，一旦存在，hasPreviewArea 就会返回 true，
+               节点上额外画出一块图片预览区 —— 就是你看到的
+               「参数下方、视频窗上方那条细长条」。
+               视频已经由 _uiVideo 的专用块显示，这里把图片地址清掉，
+               两者就不会同时出现。 */
+            delete obj._previewUrl;
+            delete obj._previewUrls;
+        }
+        if (uiData.audio !== undefined) obj._uiAudio = uiData.audio;
+        if (uiData.dims !== undefined) obj._uiDims = uiData.dims;
+        obj._hasUiContent = true;
+    };
+
+    apply(nodeById.get(nodeId));
+    apply(nodeById.get(String(nodeId)));
+    apply(workflow[nodeId]);
+
+    /* 高度可能变了（新增了文本区），重绘一次 */
+    try { render(); } catch (e) { }
 }
 
 function showGraphResult(images) {
@@ -13651,6 +14749,14 @@ function showGraphResult(images) {
     const changedIds = [];
     for (const nodeId in grouped) {
         const { node, urls } = grouped[nodeId];
+        /* ★ 视频节点不写图片预览地址
+           ------------------------------------------------------------
+           视频已经由 _uiVideo 的专用块显示首帧。如果再写 _previewUrl，
+           hasPreviewArea 会判成「有图」，节点上会多画一块图片预览区 ——
+           表现就是视频窗上方多出一条细长的空预览条。 */
+        if (node._uiVideo || (workflow[nodeId] && workflow[nodeId]._uiVideo)) {
+            continue;
+        }
         node._previewUrls = urls;
         node._previewUrl = urls[0];
         /* ★ 同步写入 workflow —— 预览渲染优先读 wfNode._previewUrl，
@@ -14508,6 +15614,76 @@ function closeGraphZoomWindow() {
 }
 
 function showGraphZoomWindow(src) { openGraphImageViewer(src); }
+
+/* ============================================================
+ *  视频播放弹窗
+ * ------------------------------------------------------------
+ * 大图弹窗原本只处理图片，视频（.mp4 等）点开不会有任何反应。
+ * 这里做一个轻量播放器：黑底遮罩 + <video controls autoplay>，
+ * 点遮罩或按 Esc 关闭，音量默认保留（用户主动点开就是想看）。
+ * ============================================================ */
+function showGraphVideoViewer(src) {
+    if (!src) return;
+    try { closeGraphZoomWindow(); } catch (e) { }
+
+    /* ★ 不复用 .image-zoom-overlay 这个类
+       ------------------------------------------------------------
+       它自带 top:50%/left:50%/transform:translate(-50%,-50%) 和
+       90vw×90vh 的尺寸约束，是为了「图片缩放」场景设计的。
+       视频弹窗需要的是铺满视口的纯遮罩，复用那个类会和内联的
+       inset:0 打架 —— 实测表现为弹窗跑到页面左上角。
+       这里用独立类名，样式完全自控。 */
+    const overlay = document.createElement('div');
+    overlay.className = 'graph-video-overlay';
+    overlay.style.cssText =
+        'position:fixed;top:0;left:0;right:0;bottom:0;z-index:10050;' +
+        'background:rgba(0,0,0,0.88);display:flex;align-items:center;' +
+        'justify-content:center;padding:24px;box-sizing:border-box;';
+
+    const box = document.createElement('div');
+    box.style.cssText =
+        'position:relative;max-width:94vw;max-height:92vh;display:flex;' +
+        'align-items:center;justify-content:center;';
+
+    const vid = document.createElement('video');
+    vid.src = src;
+    vid.controls = true;
+    vid.autoplay = true;
+    vid.playsInline = true;
+    vid.style.cssText =
+        'max-width:94vw;max-height:92vh;display:block;border-radius:8px;' +
+        'box-shadow:0 12px 48px rgba(0,0,0,0.6);background:#000;';
+
+    const closeBtn = document.createElement('button');
+    closeBtn.textContent = '✕';
+    closeBtn.title = '关闭（Esc）';
+    closeBtn.style.cssText =
+        'position:absolute;top:-14px;right:-14px;width:32px;height:32px;' +
+        'border-radius:50%;border:none;background:rgba(255,255,255,0.15);' +
+        'color:#fff;font-size:15px;cursor:pointer;backdrop-filter:blur(6px);';
+
+    const close = function () {
+        try { vid.pause(); vid.removeAttribute('src'); vid.load(); } catch (e) { }
+        if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
+        document.removeEventListener('keydown', onKey, true);
+    };
+    const onKey = function (e) {
+        if (e.key === 'Escape') { e.stopPropagation(); close(); }
+    };
+
+    closeBtn.addEventListener('click', function (e) { e.stopPropagation(); close(); });
+    overlay.addEventListener('click', function (e) {
+        /* 点遮罩空白处关闭，点视频本身不关 */
+        if (e.target === overlay) close();
+    });
+    document.addEventListener('keydown', onKey, true);
+
+    box.appendChild(vid);
+    box.appendChild(closeBtn);
+    overlay.appendChild(box);
+    document.body.appendChild(overlay);
+    vid.play().catch(function () { /* 自动播放被拦，用户点控件即可 */ });
+}
 
 window.showGraphZoomWindow = showGraphZoomWindow;
 window.closeGraphZoomWindow = closeGraphZoomWindow;
