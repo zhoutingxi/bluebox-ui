@@ -89,6 +89,13 @@ html,body{
   --bg-alpha: 0.85;
   --accent-color: var(--accent-default);
   --accent-rgb: 78, 155, 239;
+  /* ★ 叠在强调色上的文字/图标颜色
+     ------------------------------------------------------------
+     强调色可能是亮黄、亮青这类高明度色，白字会糊成一片。
+     applySettings() 会按强调色的相对亮度实时算出黑或白，
+     写进这个变量；所有「在强调色底上放字」的地方都用它，
+     改主题色时对比度自动跟着变，不需要逐处适配。 */
+  --accent-on-color: #ffffff;
   --success-color: #207534;
   --danger-color: #991b1b;
   --glass-blur: 22px;
@@ -1253,23 +1260,27 @@ body.pro-mode .gallery-item.active.multi-selected {
   position: absolute;
   right: var(--ref-num-inset, 4px);
   bottom: var(--ref-num-inset, 4px);
-  /* ★ 尺寸与右上角扫帚按钮完全一致（44px）
+  /* ★ 尺寸与右上角扫帚按钮保持一致，并随格子非线性缩放
      ------------------------------------------------------------
      两个角标一左一右、功能不同（扫帚=清除，编号=标识），
-     尺寸不一时视觉重心会偏向较大的一方。
-     统一成 44px 后，格子四角的留白节奏一致，也更方便对准。
+     尺寸一致时格子四角的留白节奏才平衡。
 
-     不再跟随 --ref-num-size 缩放：
-     编号只是「第几格」的标识，固定尺寸比随格子缩放更稳定，
-     小格子里也不会缩到看不清。 */
-  width: 44px;
-  height: 44px;
+     --ref-num-size 由 layoutRefGrid 按「格子边长 → 平方根曲线」
+     算出：最大 44px、下限 30px，小格子衰减更缓。
+     这里用 max() 再兜一次 30px 下限，防止变量未初始化时塌成 0。 */
+  --_badge: max(30px, var(--ref-num-size, 44px));
+  width: var(--_badge);
+  height: var(--_badge);
   border-radius: 8px;
   background: rgba(var(--accent-rgb, 78, 155, 239), 0.92);
-  color: #fff;
-  font-size: 20px;
+  /* ★ 文字颜色跟随强调色的明暗自动切黑/白
+     亮黄、亮青这类强调色上用白字会糊，改由 applySettings()
+     算出的 --accent-on-color 决定（黑或白）。 */
+  color: var(--accent-on-color, #fff);
+  /* 字号按角标尺寸等比：44px 配 20px 字号 */
+  font-size: calc(var(--_badge) * 0.4545);
   font-weight: 700;
-  line-height: 44px;
+  line-height: var(--_badge);
   text-align: center;
   /* ★ 编号只是标识，不承担任何交互
      ------------------------------------------------------------
@@ -1317,13 +1328,16 @@ body.pro-mode .gallery-item.active.multi-selected {
   position: absolute;
   top: 4px;
   right: 4px;
-  /* ★ 尺寸放大一倍：22px → 44px
+  /* ★ 尺寸随格子非线性缩放，最大 44px、下限 30px
      ------------------------------------------------------------
-     原来 22px 的按钮在高分屏上很难点准，经常点到缩略图、
-     误触发「打开大图」。放大到 44px 后目标明确，也更容易命中。
-     图标本体同步放大（14px → 28px），保持视觉比例。 */
-  width: 44px;
-  height: 44px;
+     与大格子里的编号方块保持一致，并与 --ref-num-size 同源
+     （都由 layoutRefGrid 算出，平方根曲线，小格子衰减更缓）。
+
+     原设计固定 44px 是为了好点：22px 时经常误点到缩略图。
+     加下限 30px 正是为了保住这个可用性 —— 再小就不好点了。 */
+  --_badge: max(30px, var(--ref-num-size, 44px));
+  width: var(--_badge);
+  height: var(--_badge);
   padding: 0;
   display: inline-flex;
   align-items: center;
@@ -1354,7 +1368,8 @@ body.pro-mode .gallery-item.active.multi-selected {
 }
 .gallery-ref-cell .ref-cell-clear:hover {
   background: rgba(var(--accent-rgb, 78, 155, 239), 0.95);
-  color: #fff;
+  /* 悬停转成实心强调色，文字同样按亮度切黑/白 */
+  color: var(--accent-on-color, #fff);
   opacity: 1;
   transform: scale(1.08);
 }
@@ -1362,13 +1377,15 @@ body.pro-mode .gallery-item.active.multi-selected {
   transform: scale(0.96);
 }
 .gallery-ref-cell .ref-cell-clear svg {
-  /* 与按钮同步放大一倍：14px → 28px */
-  width: 28px;
-  height: 28px;
+  /* 图标按按钮尺寸等比：44px 按钮配 28px 图标（约 0.636）。
+     小按钮上图标同步收缩，不会撑满按钮显得局促。 */
+  width: var(--ref-badge-icon, 28px);
+  height: var(--ref-badge-icon, 28px);
   stroke: currentColor;
   /* 扫帚有 4 条路径，线条偏密；放大后线宽也相应调大一点，
-     2.2 在 28px 下结构清楚而不糊 */
-  stroke-width: 2.2;
+     2.2 在 28px 下结构清楚而不糊。
+     小尺寸下同样收一点，避免细线糊成一团。 */
+  stroke-width: calc(var(--ref-badge-icon, 28px) * 0.0786);
   stroke-linecap: round;
   stroke-linejoin: round;
   fill: none;
@@ -1404,7 +1421,8 @@ body.pro-mode .gallery-item.active.multi-selected {
 }
 .gallery-preview-area .preview-clear-btn:hover {
   background: rgba(var(--accent-rgb, 78, 155, 239), 0.95);
-  color: #fff;
+  /* 同扫帚按钮：实心强调色底上的图标按亮度切黑/白 */
+  color: var(--accent-on-color, #fff);
   opacity: 1;
   transform: scale(1.08);
 }
@@ -3211,7 +3229,8 @@ body.pro-mode .workflow-list-container .workflow-item.active .wf-del {
   padding: 0 7px;
   border-radius: 5px;
   background: rgba(var(--accent-rgb, 78, 155, 239), 0.95);
-  color: #fff;
+  /* ★ 同上：黑/白由强调色亮度决定，保证任意主题色下都看得清 */
+  color: var(--accent-on-color, #fff);
   font-size: 16px;
   font-weight: 700;
   line-height: 1;
@@ -4932,6 +4951,11 @@ body.pro-mode .comfyui-params-btn#stopExecutionBtn {
      用 sessionStorage 传递地址列表（体积小，不经过后端）。 -->
 <script src="video-editor-bridge.js"></script>
 
+<!-- ★ 界面音效：纯 Web Audio 合成，无音频文件依赖。
+     内部处理了浏览器自动播放限制、节流去重与开关持久化，
+     主流程只需调用 window.UiSound.play('success') 这类语义化接口。 -->
+<script src="ui-sound.js"></script>
+
 <script>
 
 /* ============================================================
@@ -5189,6 +5213,13 @@ function clearDataUrlCache() {
  * ============================================================ */
 async function openImageViewer(src, item) {
     if (!src) return;
+
+    /* ★ 大图弹窗音：上行滑音，像镜头推近对焦
+       ------------------------------------------------------------
+       放在函数最开头：大图弹窗和视频大窗都经由这里打开，
+       一处覆盖「点预览图看大图」的全部入口。
+       音色是独立的 'zoomIn'，不与 click / open / workflow 复用。 */
+    try { if (window.UiSound) window.UiSound.play('zoomIn'); } catch (e) { }
 
     /* ★ 视频走独立分支
        ------------------------------------------------------------
@@ -6622,6 +6653,37 @@ function applySettings(){
   const _g = parseInt(accent.slice(3,5), 16);
   const _b = parseInt(accent.slice(5,7), 16);
   document.documentElement.style.setProperty('--accent-rgb', _r + ',' + _g + ',' + _b);
+
+  /* ★ 强调色上的文字用黑还是白
+     ------------------------------------------------------------
+     不能简单按 RGB 平均值判断：人眼对绿色最敏感、蓝色最迟钝。
+     这里用 W3C 规定的相对亮度（sRGB 线性化后加权）：
+         L = 0.2126·R' + 0.7152·G' + 0.0722·B'
+     再和黑白各自的亮度比较，取对比度更高的那个。
+
+     阈值推导（WCAG 2.x 的精确分界点）：
+       白字亮度 L=1.0，黑字 L=0.0。
+       对某个背景亮度 L，与白的对比度 = 1.05/(L+0.05)，
+                         与黑的对比度 = (L+0.05)/0.05。
+       令两者相等：1.05/(L+0.05) = (L+0.05)/0.05  →  L ≈ 0.179
+       所以 L > 0.179 时黑字对比度更高。
+
+     实测校验（L 为该色相对亮度 / 白字对比 / 黑字对比）：
+       #4E9BEF 蓝  0.313 / 2.89 / 7.26   → 黑字
+       #22C55E 绿  0.411 / 2.28 / 9.22   → 黑字
+       #F97316 橙  0.325 / 2.80 / 7.49   → 黑字
+       #FACC15 黄  0.636 / 1.53 / 13.71  → 黑字
+       #22D3EE 青  0.531 / 1.81 / 11.62  → 黑字
+       #6D28D9 深紫 0.098 / 7.10 / 2.96   → 白字
+     用 0.179 做分界，所有这些色都能拿到 4.5:1 以上的对比度（WCAG AA）。
+     早期版本取 0.45，会导致绿/橙/蓝仍用白字，实测只有 2.3~2.9，明显偏糊。 */
+  const _lin = function (c) {
+    const s = c / 255;
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  };
+  const _L = 0.2126 * _lin(_r) + 0.7152 * _lin(_g) + 0.0722 * _lin(_b);
+  const _onAccent = _L > 0.179 ? '#111111' : '#ffffff';
+  document.documentElement.style.setProperty('--accent-on-color', _onAccent);
 
   /* ★ 进度色：执行/批处理按钮上那条橙色进度条的颜色
      ------------------------------------------------------------
@@ -8074,6 +8136,12 @@ function renderGallery() {
 
     div.addEventListener('dblclick', function(e) {
       if (e.target.classList.contains('gallery-item-del')) return;
+      /* ★ 取消上一次 pointerdown 挂起的单击音
+         双击时只保留 zoomIn 一声，不再有前置的 click 干扰。 */
+      if (window._thumbClickTimer) {
+        clearTimeout(window._thumbClickTimer);
+        window._thumbClickTimer = null;
+      }
       /* ★ 视频要传「条目」而不是裸 URL
          ------------------------------------------------------------
          外部导入的视频是 blob: URL，showZoomWindow → openImageViewer
@@ -8431,6 +8499,12 @@ async function importFilesToLibrary(files, opts) {
     galleryPreviewIndex = lastIndex;
     selectImage(lastIndex);
   }
+  /* ★ 导入完成音：低频「哒」，模拟文件落入图库的落位感
+     只在确实导入了内容（lastIndex >= 0）时响，
+     重复导入被去重跳过的情况不发声。 */
+  try {
+    if (lastIndex >= 0 && window.UiSound) window.UiSound.play('drop');
+  } catch (e) { }
   return lastIndex;
 }
 
@@ -8497,6 +8571,202 @@ function clearPendingPrompt() {
   pendingPromptSource = null;
 }
 
+/* ============================================================
+ * ★ 全局界面音效
+ * ------------------------------------------------------------
+ * 用【事件委托】挂在 document 上，而不是给每个按钮单独绑监听：
+ *   · 页面里有几百个按钮/开关，且不少是动态生成的
+ *   · 委托一处即可覆盖全部，新增元素自动生效
+ *
+ * 分三类语义：
+ *   click  —— 普通按钮
+ *   toggle —— checkbox / 开关类（音高略不同，提示「状态变了」）
+ *   open   —— 打开弹层类（dialog / 菜单）
+ *
+ * 注意排除：文本输入区域、视频控件、以及被禁用的元素。
+ * ============================================================ */
+function initUiSounds() {
+  if (!window.UiSound) return;
+  if (window._uiSoundsBound) return;
+  window._uiSoundsBound = true;
+
+  document.addEventListener('pointerdown', function (e) {
+    try {
+      if (e.button !== 0) return;              // 只响应左键
+      const t = e.target;
+      if (!t || !t.closest) return;
+
+      /* 落在文本输入区不发声（否则打字/选词都会响） */
+      if (t.closest('input[type=text], input[type=search], textarea, [contenteditable="true"]')) {
+        return;
+      }
+      /* 视频自带的控制条也不要响 */
+      if (t.closest('video')) return;
+
+      /* ★ 自带音效的元素除外
+         ------------------------------------------------------------
+         这些元素在各自的 click 处理器里已经播放了专属音效，
+         这里如果再补一声通用 click，就会变成「一下点出两个声音」：
+
+           · .workflow-item          → workflow 音（切换工作流）
+           · #galleryPreviewCompareBtn → compare 音（对比弹窗）
+           · 触发大图的图库缩略图/预览图 → zoomIn 音
+
+         ★ 为什么不能靠 UiSound 的 MIN_INTERVAL 自动节流
+           节流只是「60ms 内不重复播放」，两声音色不同、间隔极短，
+           听感上仍然是同时响了一下厚音 + 一个尾巴 —— 就是「两个音效」。
+           真正的解法是从源头只发一次声。 */
+      if (t.closest('.workflow-item')) return;
+
+      /* ★ 所有「对比」按钮
+         ------------------------------------------------------------
+         界面上有两套对比入口，它们是不同的 DOM 元素：
+           #galleryPreviewCompareBtn  图库预览窗下方的对比按钮
+           #snapshotCompareBtn        中央预览窗下方的对比按钮
+         两者最终都会打开 showCompareWindow()，那里已经播放 'compare' 音。
+         任何一个漏掉，都会变成「click + compare」两声叠加。
+
+         这里用属性/类名泛化匹配，以后新增对比入口只要带上
+         data-sound="compare" 或 class 里含 compare 就能自动排除。 */
+      if (t.closest('#galleryPreviewCompareBtn, #snapshotCompareBtn')) return;
+      if (t.closest('[data-sound="compare"]')) return;
+
+      /* ★ 会触发大图弹窗的元素，按【单击 / 双击】区分处理
+         ------------------------------------------------------------
+         这里最容易踩错：不同入口的触发方式并不一样。
+           · 图库缩略图 (.gallery-item) —— 【双击】才open大图，
+             单击只做选中。如果一律排除，单击就完全没声音了。
+           · 参考格 (.gallery-ref-cell) —— 单击就打开大图
+           · 预览窗内的大图 (#galleryPreviewImg / #previewImage) —— 单击打开
+
+         所以只有「单击就会弹大图」的元素才排除（它们有 zoomIn 音）；
+         缩略图不排除，交给下面的通用 click 发声 ——
+         双击时第一下的 click 会被 UiSound 的节流吃掉，
+         第二下正好落在 zoomIn 之前，不会重复。 */
+      if (t.closest('.gallery-ref-cell, #galleryPreviewImg, #previewImage')) return;
+
+      /* ★ IMG / VIDEO 的排除必须加上「不在缩略图里」这个前提
+         ------------------------------------------------------------
+         图库缩略图 DOM 结构是：
+             <div class="gallery-item">
+                 <img class="gallery-thumb">   ← 实际被点到的就是它
+                 ...
+             </div>
+         原来这里无条件排除 IMG，导致点缩略图时 target 是那张 <img>，
+         在到达下面的 .gallery-item 分支之前就 return 了 ——
+         表现为「点缩略图完全没声音」，而点缩略图右上角的叉叉（button）
+         却有声音，因为 button 不命中这条规则。
+
+         现在先看缩略图分支，再排除独立的 IMG/VIDEO。
+         顺序很重要：gallery-item 的判断要放在前面。 */
+      /* ★ 可「点选」的缩略图：图库 + 快照条
+         ------------------------------------------------------------
+         两者的 DOM 结构一样，真正被点到的都是里面的 <img>：
+             <div class="gallery-item"><img ...></div>   ← 图库
+             <div class="snap-item"><img ...></div>      ← 快照条
+
+         之前只处理了 .gallery-item，快照条没被识别，
+         而下面的 IMG 排除规则又把它的 <img> 当成「弹窗大图」放过了，
+         结果点快照完全没声音。
+
+         两个都归到 'select' 音效：语义一致 —— 都是「从一堆图里挑一张」。
+
+         延迟 180ms 的判定理由见图库分支注释：
+         用 setTimeout 而不是立即播放，是为了让双击（打开大图，
+         自带 zoomIn 音）不会叠加出「嗒 + 叮」两声。 */
+      /* 缩略图右上角的删除按钮（×）不是「选中」语义，
+         它自带 stopPropagation，但 pointerdown 阶段仍会走到这里，
+         所以必须显式跳过，否则删除时会先响一声「拈」再删除。 */
+      if (t.closest('.snap-del, .gallery-item-del')) return;
+
+      if (t.closest('.gallery-item') || t.closest('.snap-item')) {
+        if (window._thumbClickTimer) clearTimeout(window._thumbClickTimer);
+        window._thumbClickTimer = setTimeout(function () {
+          window._thumbClickTimer = null;
+          try { if (window.UiSound) window.UiSound.play('select'); } catch (e) { }
+        }, 180);
+        return;
+      }
+
+      /* 独立的 IMG / VIDEO（弹窗里的大图、视频画面）：
+         它们点击会打开或控制播放器，有各自的音效，这里不再补 click */
+      if (t.tagName === 'IMG' || t.tagName === 'VIDEO') return;
+
+      const btn = t.closest('button, .btn, [role="button"], .gallery-title-btn, .mask-side-btn');
+      if (!btn) {
+        /* 复选框/开关：即使不是 button 也要响应 */
+        const cb = t.closest('input[type=checkbox], input[type=radio], .switch, .toggle');
+        if (cb) {
+          if (cb.disabled) return;
+          window.UiSound.play('toggle');
+        }
+        return;
+      }
+      if (btn.disabled) return;
+      if (btn.getAttribute('aria-disabled') === 'true') return;
+
+      /* 关闭类按钮用普通 click，避免「关」和「开」声音一样分不清 */
+      window.UiSound.play('click');
+    } catch (err) { }
+  }, true);
+
+  /* ★ 打开弹层音：已经并入通用 click，这里不再重复播放
+     ------------------------------------------------------------
+     原本这里对「打开弹层类」的按钮额外播放一次 'open' 音，
+     但 pointerdown 阶段已经为同一个按钮播放过 'click' ——
+     两个事件相隔只有几毫秒，节流拦不住，结果就是「一下点出两个声音」。
+
+     弹层打开本身已经有视觉反馈（遮罩 + 动画），
+     再叠加一个专属音效并不比通用 click 更有信息量。
+     所以这里停用，统一由通用 click 提供一个干净的点按反馈。
+
+     保留这段注释是为了说明：以后若要恢复专属音效，
+     必须同时在 pointerdown 的排除列表里加上对应选择器，
+     否则一定会再次出现「双声」。 */
+}
+
+/* ============================================================
+ * ★ 音效开关 / 音量控件绑定
+ * ------------------------------------------------------------
+ * 开关状态由 UiSound 内部读写 localStorage，这里只负责：
+ *   · 初始化时把控件同步成已保存的状态
+ *   · 用户操作时转发给 UiSound 并即时试听一次
+ * ============================================================ */
+function initSoundControls() {
+  const toggle = document.getElementById('soundEnabledToggle');
+  const range = document.getElementById('soundVolumeRange');
+  const label = document.getElementById('soundVolumeLabel');
+  if (!window.UiSound) return;
+
+  if (toggle) {
+    toggle.checked = window.UiSound.isEnabled();
+    toggle.addEventListener('change', function () {
+      window.UiSound.setEnabled(this.checked);
+      /* 开启时立刻响一下，让用户确认生效 */
+      if (this.checked) window.UiSound.play('toggle');
+    });
+  }
+
+  if (range) {
+    const v0 = Math.round(window.UiSound.getVolume() * 100);
+    range.value = String(v0);
+    if (label) label.textContent = v0 + '%';
+
+    const applyVolume = function () {
+      const v = parseInt(range.value, 10) || 0;
+      if (label) label.textContent = v + '%';
+      window.UiSound.setVolume(v / 100);
+      try { localStorage.setItem('bb_sound_volume', String(v)); } catch (e) { }
+    };
+    /* 拖动时只更新数值与标签，松手才试听 —— 拖动过程连续试听会很吵 */
+    range.addEventListener('input', applyVolume);
+    range.addEventListener('change', function () {
+      applyVolume();
+      window.UiSound.play('toggle');
+    });
+  }
+}
+
 function appendSystemMsg(text, autoScroll = true){
   const box = document.getElementById("chatBox");
   const div = document.createElement("div");
@@ -8508,7 +8778,24 @@ function appendSystemMsg(text, autoScroll = true){
   }
 
   // ★ 图像模式下同步到浮动提示层
-  pushImageModeToast(text, _detectToastLevel(text));
+  const _lvl = _detectToastLevel(text);
+  pushImageModeToast(text, _lvl);
+
+  /* ★ 消息音效
+     ------------------------------------------------------------
+     全站有 340+ 处 appendSystemMsg 调用，但它们都汇聚到这里，
+     所以只在这一点接入，就覆盖了所有消息提示。
+
+     音色按 _detectToastLevel 的级别自动选择：
+       success → 上行双音
+       error   → 下行方波
+       warn    → 单音提醒
+       info    → 静默（常规消息不发声，否则会变成噪音）
+     具体的节流、去重、开关都在 UiSound 内部处理，
+     这里只做一次语义化调用，不关心细节。 */
+  try {
+    if (window.UiSound) window.UiSound.play(_lvl);
+  } catch (e) { }
 }
 
 /* ============================================================
@@ -10044,6 +10331,20 @@ function renderWorkflowList() {
             appendSystemMsg('🔗 串联模式，当前 ' + highlightOrder.length + ' 个');
         } else if (highlightOrder.length === 1) {
             const onlyId = highlightOrder[0];
+
+            /* ★ 工作流切换音：短暂干脆的一次「嘀嗒」
+               ------------------------------------------------------------
+               必须在【改 currentWorkflowId 之前】判断是不是真的换了工作流：
+               下面马上会把 currentWorkflowId 赋成 onlyId，
+               如果放在 loadWorkflowById 里判断「新旧是否相同」，
+               那时旧值已经被覆盖，条件永远不成立，音效也就永远不响。
+
+               只在切换到【不同】工作流时发声，重复点同一个不出声。 */
+            const _switchingToNew = (currentWorkflowId !== onlyId);
+            if (_switchingToNew) {
+                try { if (window.UiSound) window.UiSound.play('workflow'); } catch (e) { }
+            }
+
             currentWorkflowId = onlyId;
 
             if (window._displayedWorkflowId !== onlyId) {
@@ -11320,6 +11621,14 @@ let _runtimeExpandedNodes = {};
 function loadWorkflowById(id) {
   const wf = workflowList.find(w => w.id === id);
   if (!wf) { appendSystemMsg('❌ 未找到该工作流'); return; }
+
+  /* ★ 工作流切换音不放在这里
+     ------------------------------------------------------------
+     本函数被多处调用，且调用方通常【已经先把 currentWorkflowId
+     改成新值】才会进来（如 renderWorkflowList 的点击处理器）。
+     在这里比较「新旧是否相同」永远为 false，音效不会响。
+     所以发声逻辑上移到点击处理器里，那里能拿到改动前的旧值。 */
+
   currentWorkflowId = id;
   window._displayedWorkflowId = id;
   window._originalWorkflowCache = null;
@@ -14264,6 +14573,17 @@ function setExecBtnStopping() { _setExecBtnState('stopping'); }
 async function _showOneResult(result, prompt, imageData) {
     if (!result || result._noPreview) return;
     const elapsed = result.elapsed || '?';
+    /* ★ 生成完成音 + 结束静音窗口
+       ------------------------------------------------------------
+       finish 属于关键音，即使还在静音窗口内也会响（见 ui-sound.js）。
+       这里同时 unmute()，让「完成之后」用户的手动操作（点击、导入等）
+       立刻能听到声音 —— 否则静音窗口会一直挂到 10 分钟超时才失效。 */
+    try {
+        if (window.UiSound) {
+            window.UiSound.unmute();
+            window.UiSound.play('finish');
+        }
+    } catch (e) { }
     try {
         const sizeInfo = await getImageSize(result.imageUrl);
         appendMsg('image-result', '', {
@@ -14319,6 +14639,22 @@ async function runWithRepeatCount(prompt, workflowJson, imageData, opts) {
     const display = !(opts && opts.display === false);
     const collected = [];
 
+    /* ★ 任务开始音 + 开启静音窗口
+       ------------------------------------------------------------
+       执行一次工作流会连续冒出多条提示（已注入 / 排队中 / 进度 / …），
+       如果每条都发声，与 start 音叠在一起就成了「叮叮叮」。
+       这里在播放开始音后立刻开一个静音窗口，
+       期间的消息提示音全部屏蔽；完成音 finish 属于关键音，不受影响。
+
+       窗口时长取 10 分钟：绝大多数任务在此期间完成，
+       即使超时也只会恢复消息音，不会影响功能。 */
+    try {
+        if (window.UiSound) {
+            window.UiSound.play('start');
+            window.UiSound.muteFor(10 * 60 * 1000);
+        }
+    } catch (e) { }
+
     if (runN <= 1) {
         const one = await generateSingleWithProgress(prompt, workflowJson, imageData, false);
         if (one && one.length > 0) {
@@ -14327,6 +14663,9 @@ async function runWithRepeatCount(prompt, workflowJson, imageData, opts) {
                 for (const r of one) await _showOneResult(r, prompt, imageData);
             }
         }
+        /* ★ 单次执行也要解锁静音（_showOneResult 有图时会解锁，
+           但「无图输出」的情况走不到那里，这里兜一次） */
+        try { if (window.UiSound) window.UiSound.unmute(); } catch (e) { }
         return collected;
     }
 
@@ -14360,6 +14699,13 @@ async function runWithRepeatCount(prompt, workflowJson, imageData, opts) {
             }
         }
     }
+    /* ★ 兜底解除静音
+       ------------------------------------------------------------
+       单次执行走的是上面提前 return 的分支，那里由 _showOneResult 解锁；
+       批处理和异常路径则落到这里。
+       无论成功、失败、中止，结束时都必须解锁，
+       否则后续手动操作的音效会被静音窗口挡住。 */
+    try { if (window.UiSound) window.UiSound.unmute(); } catch (e) { }
     return collected;
 }
 
@@ -16489,13 +16835,36 @@ function layoutRefGrid() {
     grid.style.gridTemplateColumns = 'repeat(' + cols + ', ' + size + 'px)';
     grid.style.gridAutoRows = size + 'px';
 
-    /* ★ 编号方块尺寸 = 格子边长 / 10，下限 20px
+    /* ★ 角标尺寸：随格子非线性缩放（编号方块 + 扫帚按钮共用）
        ------------------------------------------------------------
-       写在网格容器上让所有格子共用同一个变量，
-       避免每格都内联一段样式。
-       用 Math.round 保证像素取整，避免小尺寸下出现半像素模糊。 */
-    const numSize = Math.max(20, Math.round(size / 10));
-    grid.style.setProperty('--ref-num-size', numSize + 'px');
+       为什么不用线性比例：
+         格子从 400px 缩到 88px 时，线性会让角标从 44 掉到 30，
+         中间几乎一路贴着下限走 —— 稍小的格子角标就明显偏小，
+         点按目标变窄（扫帚本来就是为了好点才放大到 44px 的）。
+
+       改用平方根曲线：t^0.5，t 是格子在 [下限, 上限] 区间的位置。
+       小格子阶段衰减很慢、大格子阶段快速收敛到最大值，
+       实测（格子边长 → 角标尺寸）：
+           88 → 30.0    120 → 34.5    180 → 37.6
+          220 → 39.1    300 → 41.5    400 → 44.0
+       对比线性曲线（88 → 30, 180 → 34.1, 300 → 39.5），
+       中段能保持大 3~4px，视觉上不会「越缩越小得厉害」。
+
+       尺寸上限 44px = 原设计值，下限 30px = 可点按的最小尺寸。
+       写在网格容器上让所有格子共用同一个变量，避免逐格内联样式。
+       用 Math.round 保证像素取整，避免半像素导致的模糊。 */
+    const _cellMin = 88;     /* computeRefGridLayout 的 minSize */
+    const _cellMax = 400;    /* 超出这个边长角标不再变大 */
+    const _badgeMin = 30;
+    const _badgeMax = 44;
+    const _t = Math.max(0, Math.min(1, (size - _cellMin) / (_cellMax - _cellMin)));
+    const badgeSize = Math.round(_badgeMin + (_badgeMax - _badgeMin) * Math.sqrt(_t));
+    grid.style.setProperty('--ref-num-size', badgeSize + 'px');
+
+    /* 图标尺寸跟着按钮等比走：44px 按钮配 28px 图标，
+       小按钮上图标也相应收一点，避免图标撑满按钮显得局促。 */
+    const iconSize = Math.round(badgeSize * (28 / 44));
+    grid.style.setProperty('--ref-badge-icon', iconSize + 'px');
 
     /* 方块尺寸很小时，角上的 4px 边距也按比例收敛一点，
        否则小格子里方块会显得贴边过挤 */
@@ -17267,6 +17636,28 @@ function refreshGalleryPreview() {
             /* 多参考图模式：容器不接受拖入（拖入只对格子有效） */
             if (_area.classList.contains('multi-ref')) return;
             if (!_area.classList.contains('is-empty-state')) return;
+
+            /* ★ 图库内部拖拽不显示投放高亮
+               ------------------------------------------------------------
+               空预览窗只接受「外部文件」。把图库缩略图拖过来时
+               没有任何合法操作，若仍画上虚线框，用户会以为可以放，
+               松开却什么都不发生（在修复 drop 之前还会误导入一张图）。
+               这里直接不给视觉反馈，并让光标显示禁止符号。 */
+            let _dragInternal = false;
+            try {
+                const _dt = e.dataTransfer && e.dataTransfer.types
+                    ? Array.prototype.slice.call(e.dataTransfer.types) : [];
+                if (_dt.indexOf('text/x-bluebox-index') >= 0) _dragInternal = true;
+                if (_dt.indexOf('text/x-ref-slot') >= 0) _dragInternal = true;
+            } catch (err) { }
+
+            if (_dragInternal) {
+                try { if (e.dataTransfer) e.dataTransfer.dropEffect = 'none'; } catch (err) { }
+                _area.style.outline = '';
+                _area.style.outlineOffset = '';
+                return;
+            }
+
             e.preventDefault();
             e.stopPropagation();
             try { e.dataTransfer.dropEffect = 'copy'; } catch (err) { }
@@ -17287,6 +17678,25 @@ function refreshGalleryPreview() {
             e.stopPropagation();
             _area.style.outline = '';
             _area.style.outlineOffset = '';
+
+            /* ★ 排除图库内部拖拽
+               ------------------------------------------------------------
+               和图库区的 drop 是同一个成因：
+               把图库缩略图拖到空的预览窗时，Chrome 会顺手把那张 <img>
+               当成文件塞进 dataTransfer.files，于是被下面当成外部文件
+               重新导入 —— 图库里凭空多出一张「缩略图的缩略图」。
+
+               预览窗这里本来也没有「接收图库图」的语义：
+               空预览窗的作用是「点一下选文件」或「从桌面拖文件进来」，
+               从图库拖过来既不该导入、也不该做别的，直接忽略。 */
+            let _isInternalDrop = false;
+            try {
+                const _dtTypes = e.dataTransfer && e.dataTransfer.types
+                    ? Array.prototype.slice.call(e.dataTransfer.types) : [];
+                if (_dtTypes.indexOf('text/x-bluebox-index') >= 0) _isInternalDrop = true;
+                if (_dtTypes.indexOf('text/x-ref-slot') >= 0) _isInternalDrop = true;
+            } catch (err) { }
+            if (_isInternalDrop) return;
 
             const files = Array.from((e.dataTransfer && e.dataTransfer.files) || []).filter(f => {
                 if (!f) return false;
@@ -17629,6 +18039,55 @@ async function runImg2ImgFromGalleryPreview() {
         return;
     }
 
+    /* ★ 并发守卫：已有任务在执行时不允许再启动
+       ------------------------------------------------------------
+       合并执行按钮的 data-state 是全局真值：
+         idle / running / stopping
+       图生图与底部的「执行」共用同一套后端队列和中止链路，
+       如果两个入口都能自由启动，就会出现「两个任务同时跑、
+       中止按钮只停掉其中一个」的混乱。
+
+       这里先看状态，非 idle 就拒绝，并说明原因。 */
+    try {
+        const _execBtn = document.getElementById('executeWorkflowBtn');
+        const _st = (_execBtn && _execBtn.dataset.state) || 'idle';
+        if (_st !== 'idle') {
+            appendSystemMsg('⏳ 已有任务在执行中，请等待完成或先点击「中止」');
+            return;
+        }
+    } catch (e) { }
+
+    /* ★ 从这里开始进入「执行态」：底部按钮变成可点的「中止」
+       ------------------------------------------------------------
+       图生图原本没有任何中止入口 —— 一旦开始只能等它跑完或断网。
+       现在让它复用底部合并按钮的状态机：
+         · 启动时 setExecBtnRunning() → 按钮显示「中止」
+         · 用户点它 → stopComfyUIExecution() → 走同一套中止链路
+         · 结束时 setExecBtnIdle() 复位
+
+       为什么用 _runImg2ImgInner() 包一层：
+         原来的函数有多个提前 return（串联分支、无工作流、预检失败…），
+         如果在每个 return 前都手动复位，很容易漏掉某一处，
+         按钮就会卡在「中止」状态动不了。
+         用 try/finally 包住整个执行体，无论从哪条路径退出都能复位。
+
+       注意 finally 里要判断 _isStopping：
+         用户已经点了中止时，stopComfyUIExecution 会接管状态，
+         这里不能把它覆盖回 idle，否则会闪一下「执行」。 */
+    setExecBtnRunning();
+    try {
+        await _runImg2ImgFromGalleryPreviewInner(item);
+    } finally {
+        if (!_isStopping) setExecBtnIdle();
+    }
+}
+
+/**
+ * 图生图的执行主体（不含并发守卫与状态管理，由外层包裹）。
+ * @param {object} item 已校验过的图库条目
+ */
+async function _runImg2ImgFromGalleryPreviewInner(item) {
+
     /* ★ ComfyUI 未运行则先自动启动 */
     if (!(await ensureComfyReady())) return;
 
@@ -17657,7 +18116,13 @@ async function runImg2ImgFromGalleryPreview() {
             .filter(Boolean)
             .join(' → ');
 
-        runChainedWorkflows(item.original);
+        /* ★ 必须 await
+           ------------------------------------------------------------
+           runChainedWorkflows 是 async 的。不 await 的话这里会立刻
+           走到 return，外层 try/finally 立即执行 finally →
+           按钮还没开始跑就被复位成「执行」，中止入口也就没了。
+           await 之后，按钮才能在整个串联流程期间保持「中止」可点。 */
+        await runChainedWorkflows(item.original);
         return;
     }
 
@@ -19873,6 +20338,14 @@ let compareOverlay = null, compareTransform = { scale: 1, translateX: 0, transla
 
 function showCompareWindow(beforeUrl, afterUrl, beforeLabel, afterLabel) {
   closeCompareWindow();
+
+  /* ★ 对比弹窗音：两个音快速错开，暗示左右并排
+     ------------------------------------------------------------
+     低音 392（G4）表左、高音 587（D5）表右，间隔 55ms。
+     两者相差纯五度，听感中性 —— 契合「对比」需要的不带倾向。
+     独立音色 'compare'，不与 zoomIn / open 复用。 */
+  try { if (window.UiSound) window.UiSound.play('compare'); } catch (e) { }
+
   const overlay = document.createElement('div'); overlay.className = 'image-compare-overlay'; overlay.id = 'compareOverlay';
 
   const closeBtn = document.createElement('div'); closeBtn.className = 'close-btn'; closeBtn.textContent = '✕'; closeBtn.title = '关闭 (Esc)'; closeBtn.addEventListener('click', closeCompareWindow); overlay.appendChild(closeBtn);
@@ -21277,6 +21750,8 @@ window.onload = ()=>{
   loadSettings();
   loadInputHeight();
   initStashWindow();
+  initUiSounds();          // ★ 全局音效监听（按钮点击、开关、弹层）
+  initSoundControls();     // ★ 音效开关与音量控件
   updateExecButtonAvailability();
   initSymmetricLayout();
   initLeftInnerSplitter();
@@ -21319,6 +21794,32 @@ const galleryList = document.getElementById('galleryList');
 
   galleryList.addEventListener('dragover', function(e) {
     e.preventDefault();
+
+    /* ★ 图库内部拖拽时不显示「可投放」高亮
+       ------------------------------------------------------------
+       把缩略图拖到图库空白处，本来没有任何合法操作（不会交换、
+       也不会重排）。如果这里照样画上虚线边框，用户会以为「可以放」，
+       松开后却什么都没发生 —— 高亮反而成了误导。
+
+       用 drag 事件的 dataTransfer.types 判断来源：
+         · 有 text/x-bluebox-index / text/x-ref-slot → 内部拖拽，不高亮
+         · 否则（Files / text/uri-list）→ 外部文件，正常高亮 */
+    let _internal = false;
+    try {
+      const _types = e.dataTransfer && e.dataTransfer.types
+        ? Array.prototype.slice.call(e.dataTransfer.types) : [];
+      if (_types.indexOf('text/x-bluebox-index') >= 0) _internal = true;
+      if (_types.indexOf('text/x-ref-slot') >= 0) _internal = true;
+    } catch (err) { }
+
+    if (_internal) {
+      this.style.borderColor = '';
+      this.style.borderStyle = '';
+      this.style.borderWidth = '';
+      try { if (e.dataTransfer) e.dataTransfer.dropEffect = 'none'; } catch (err) { }
+      return;
+    }
+
     this.style.borderColor = 'var(--accent-color)';
     this.style.borderStyle = 'dashed';
     this.style.borderWidth = '2px';
@@ -21335,6 +21836,27 @@ const galleryList = document.getElementById('galleryList');
   this.style.borderColor = '';
   this.style.borderStyle = '';
   this.style.borderWidth = '';
+
+  /* ★ 先排除「图库内部拖拽」
+     ------------------------------------------------------------
+     图库缩略图本身是 draggable 的，dragstart 里往 dataTransfer 塞了
+     text/x-bluebox-index。但 Chrome 在拖拽【网页内的 <img>】时，
+     还会自动把这张图当成文件填进 dataTransfer.files ——
+     于是「把缩略图拖到图库空白处」会被下面当成外部文件重新导入，
+     图库里凭空多出一张「缩略图的缩略图」。
+
+     判据用内部标记：只要 types 里有 text/x-bluebox-index，
+     就说明这是从图库/参考格拖出来的，不是外部文件，直接忽略。
+
+     注意不能只看 files 是否为空 —— 内部拖拽时 files 恰恰是非空的。 */
+  let _isInternalDrag = false;
+  try {
+    const _types = e.dataTransfer && e.dataTransfer.types
+      ? Array.prototype.slice.call(e.dataTransfer.types) : [];
+    if (_types.indexOf('text/x-bluebox-index') >= 0) _isInternalDrag = true;
+    if (_types.indexOf('text/x-ref-slot') >= 0) _isInternalDrag = true;
+  } catch (err) { }
+  if (_isInternalDrag) return;
 
   /* ★ 从桌面拖入：图片和视频都接受
      ------------------------------------------------------------
@@ -22900,6 +23422,21 @@ function pushAnswerToStash(text) {
           <div class="setting-item">
             <label>进度色</label>
             <input type="color" id="progressColor" value="#ff8c1a" style="height:40px;width:100%;" title="执行/批处理按钮上橙色进度条的颜色">
+          </div>
+          <!-- ★ 界面音效开关
+               音效默认开启；关掉后连 AudioContext 都不会创建，
+               不会占用任何系统音频资源。 -->
+          <div class="setting-item">
+            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;user-select:none;">
+              <input type="checkbox" id="soundEnabledToggle" checked style="width:16px;height:16px;cursor:pointer;">
+              <span>界面音效</span>
+            </label>
+            <div style="display:flex;align-items:center;gap:8px;margin-top:6px;">
+              <span style="font-size:11px;color:var(--text-secondary);white-space:nowrap;">音量</span>
+              <input type="range" id="soundVolumeRange" min="0" max="100" value="22"
+                     style="flex:1;min-width:0;cursor:pointer;">
+              <span id="soundVolumeLabel" style="font-size:11px;color:var(--text-secondary);width:32px;text-align:right;">22%</span>
+            </div>
           </div>
         </div>
         <!-- ★ 四个按钮同一行等宽等高

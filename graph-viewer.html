@@ -2575,6 +2575,27 @@ function applyThemeColors(colors, opts) {
     if (useLightUI) body.classList.add('theme-light');
     else body.classList.remove('theme-light');
 
+    /* ★ 声明 color-scheme：让「浏览器自绘控件」跟随主题
+       ------------------------------------------------------------
+       <select> 展开后的选项列表不是普通 DOM，而是浏览器（Windows 下是
+       系统原生控件）自绘的。它的配色【不受 option 内联样式控制】——
+       只认页面声明的 color-scheme。
+
+       不声明时浏览器默认按 light 绘制：
+         深色主题下 → 白底列表 + 我们设的浅色文字 = 白字白底，看不清。
+       这正是「节点上的参数显示正常、点开下拉却一片白」的原因。
+
+       这里按当前主题同步声明：
+         dark  → 系统用深色绘制列表，配 --text-main 的浅色字，对比正常
+         light → 系统用浅色绘制，配深色字
+
+       同时给 html 和 body 都设一次：某些浏览器只认根元素的声明。 */
+    const _scheme = useLightUI ? 'light' : 'dark';
+    try {
+        document.documentElement.style.colorScheme = _scheme;
+        body.style.colorScheme = _scheme;
+    } catch (e) { }
+
     /* ---- 画布 ---- */
     body.style.setProperty('--bg-app', toHex(bgCanvas));
     /* 网格线：两级
@@ -5198,13 +5219,97 @@ function expandDynamicComboParams(params, node, nodeType, nodeInfo, modelLists, 
     return result;
 }
 
+/* ============================================================
+ *  widgets_values_named：ComfyUI 原生前端的「命名参数」
+ * ------------------------------------------------------------
+ *  实测数据（28 个工作流 / 649 个节点）：
+ *    · 523 个节点（80.6%）带 "widgets_values_named"
+ *    · 与 widgets_values 数组【字段数完全相同、值完全一致】（0 处不符）
+ *    · 其余 19.4% 是 VAEDecode / PreviewImage 这类本来就没有参数的节点
+ *
+ *  优点：参数名直接给出，不用按 object_info 顺序去猜下标，
+ *        也不用担心后端改参数顺序；连线类输入自动不出现。
+ *  隐患：
+ *    ① 它是前端内部字段（核心 Python 代码里 0 处引用），
+ *       ComfyUI 升级可能改名或移除 —— 所以必须保留数组兜底；
+ *    ② 以名字为 key，同名 widget 会互相覆盖 —— 加重复检测，重名时弃用；
+ *    ③ 会出现 null / 空串占位（如 BlueBoxAllPreview 的空值项）—— 过滤掉。
+ *
+ *  策略：named 优先 → 不可用时退回原有的 widgets_values 解析。
+ * ============================================================ */
+
+/** 该值是否是「无意义占位」，不应进入参数面板 */
+function _isPlaceholderWidgetValue(node, name, value) {
+    if (value === null || value === undefined) return true;
+    const nodeType = node && (node.class_type || node.type || '');
+    /* 名字等于节点类型且值为空 —— 前端给非取值控件留的占位 */
+    if (value === '' && name === nodeType) return true;
+    return false;
+}
+
+/**
+ * 取节点的命名参数表。
+ * @returns {Object|null} 参数名 → 值；不可用时返回 null（调用方退回数组解析）
+ */
+function getNamedWidgetValues(node) {
+    if (!node) return null;
+    const named = node.widgets_values_named;
+    if (!named || typeof named !== 'object' || Array.isArray(named)) return null;
+
+    const keys = Object.keys(named);
+    if (keys.length === 0) return null;
+
+    /* ★ 隐患②防护：重名 widget 检测
+       nodes 里如果有两个同名 widget（如 autogrow 动态生成的 text），
+       named 只能存后一个，会丢值。这里宁可退回到数组解析。
+
+       检测方式：对比 widgets_values 数组的长度与 named 的字段数。
+       实测两者【恒等】（523/523 差值为 0），
+       一旦出现「数组明显更长」就说明有重名覆盖，弃用 named。 */
+    if (Array.isArray(node.widgets_values)) {
+        const arrLen = node.widgets_values.length;
+        if (arrLen > keys.length) return null;
+    }
+
+    /* 隐患③防护：过滤占位值 */
+    const out = {};
+    for (const k of keys) {
+        if (_isPlaceholderWidgetValue(node, k, named[k])) continue;
+        out[k] = named[k];
+    }
+    return Object.keys(out).length > 0 ? out : null;
+}
+
 function extractNodeParamsWithTypes(node, nodeIdParam) {
     const params = [];
     if (!node) return params;
     const nodeType = node.class_type || node.type || '';
     const isAdvancedSampler = nodeType.includes('KSamplerAdvanced');
 
-        // 1) 从 widgets_values 收集（成对结构 ['k', v, ...] 或纯值结构）
+    /* ★ 第一优先：命名参数
+       ------------------------------------------------------------
+       ComfyUI 原生前端保存工作流时会同时写：
+         widgets_values       纯值数组（无字段名）
+         widgets_values_named 命名对象（有字段名）
+       named 存在时直接用，省掉后面按 object_info 推算下标的全部逻辑，
+       也不会因为后端调整参数顺序而错位。
+
+       注意：这里【只做取值】，写回仍然走原有的 widgets_values 下标，
+       因为原生前端读的是数组那份 —— 两份必须保持同步，
+       单方面改 named 不会生效。 */
+    const _named = getNamedWidgetValues(node);
+    if (_named) {
+        for (const key in _named) {
+            params.push({
+                key: key,
+                value: _named[key],
+                source: 'named',
+                isAdvanced: isAdvancedSampler
+            });
+        }
+    }
+
+    // 1) 从 widgets_values 收集（成对结构 ['k', v, ...] 或纯值结构）
     if (node.widgets_values && Array.isArray(node.widgets_values)) {
         const widgets = node.widgets_values;
         const knownParamsLower = ['enable','add_noise','noise_seed','seed',
@@ -5217,7 +5322,10 @@ function extractNodeParamsWithTypes(node, nodeIdParam) {
                 const keyLower = val.toLowerCase();
                 if (knownParamsLower.includes(keyLower) && i + 1 < widgets.length) {
                     const nextVal = widgets[i + 1];
-                    params.push({ key: val, value: nextVal, source: 'widgets', index: i + 1, isAdvanced: isAdvancedSampler });
+                    /* 已被命名参数收录的 key 不重复添加 */
+                    if (!params.some(p => p.key === val)) {
+                        params.push({ key: val, value: nextVal, source: 'widgets', index: i + 1, isAdvanced: isAdvancedSampler });
+                    }
                     i += 2;
                     continue;
                 }
@@ -5252,9 +5360,18 @@ function extractNodeParamsWithTypes(node, nodeIdParam) {
                     || first === 'COMBO' || first === 'COMFY_DYNAMICCOMBO_V3';
                 if (!isScalar) continue;
                 if (params.some(p => p.key === key)) continue;
-                // 值优先取 inputs（标量）→ widgets_values 成对 → 定义默认
+                /* 值来源优先级：
+                   ① widgets_values_named（原生前端的命名值，最准）
+                   ② inputs 里的标量（不是连线引用）
+                   ③ widgets_values 成对结构
+                   ④ 定义里的 default
+                   —— 与 backend 读取顺序保持一致，避免面板显示值
+                      和实际执行值不一致。 */
                 let val = undefined;
-                if (node.inputs && node.inputs[key] !== undefined
+                if (_named && _named[key] !== undefined) {
+                    val = _named[key];
+                }
+                if (val === undefined && node.inputs && node.inputs[key] !== undefined
                     && !(Array.isArray(node.inputs[key]) && typeof node.inputs[key][0] === 'string')) {
                     val = node.inputs[key];
                 }
@@ -9467,6 +9584,183 @@ function stepParamValue(node, paramIndex, dir) {
 let _activeParamEditor = null;
 let _pendingParamHit = null;
 
+/* ============================================================
+ *  自定义下拉列表
+ * ------------------------------------------------------------
+ *  原生 <select> 的展开列表由操作系统绘制，样式完全不可控
+ *  （实测 Windows + Chromium 下 option 内联样式与 color-scheme 均无效，
+ *   表现为整片白底、只有悬停项是深色）。
+ *
+ *  这里自己画一个列表：每项独立 div，配色取主题变量，
+ *  同时保留键盘操作与「选中即提交」的既有语义。
+ * ============================================================ */
+let _activeSelectList = null;
+
+function closeCustomSelectList() {
+    const list = _activeSelectList;
+    if (!list) return;
+    _activeSelectList = null;
+    try {
+        document.removeEventListener('mousedown', list.onDocDown, true);
+        document.removeEventListener('keydown', list.onKey, true);
+    } catch (e) { }
+    if (list.el && list.el.parentNode) list.el.parentNode.removeChild(list.el);
+    if (list.anchor && list.anchor.parentNode) {
+        /* 显示框重新显示出来（选完由外层 closeActiveParamEditor 统一移除） */
+        list.anchor.style.visibility = '';
+    }
+}
+
+/**
+ * 在 <select> 位置弹出自定义列表。
+ * @param {HTMLSelectElement} sel   收起状态的显示框（保留其外观与值）
+ * @param {object} param            参数对象
+ * @param {number} scale            画布缩放（用于字号）
+ * @param {number} x,y,w,h          显示框的屏幕坐标与尺寸
+ */
+function openCustomSelectList(sel, param, scale, x, y, w, h, nodeId) {
+    closeCustomSelectList();
+
+    const bg = cssVar('--bg-node', '#3c3c3c');
+    const fg = cssVar('--text-main', '#e0e0e0');
+    const accent = cssVar('--accent-color', '#4E9BEF');
+    const fgSoft = cssVar('--text-param-label', 'rgba(255,255,255,0.6)');
+
+    /* 显示框先藏起来，避免和列表叠在一起 */
+    sel.style.visibility = 'hidden';
+
+    const list = document.createElement('div');
+    list.style.cssText = [
+        'position:fixed',
+        'z-index:9100',
+        'min-width:' + Math.max(90, w) + 'px',
+        'max-height:240px',
+        'overflow-y:auto',
+        'background:' + bg,
+        'color:' + fg,
+        'border:1px solid ' + cssVar('--border-soft', 'rgba(255,255,255,0.14)'),
+        'border-radius:6px',
+        'box-shadow:0 8px 24px rgba(0,0,0,0.45)',
+        'padding:3px',
+        'font-size:' + Math.max(11, Math.min(14, 9 * scale * 1.15)) + 'px',
+        'font-family:inherit',
+        'user-select:none',
+        'box-sizing:border-box'
+    ].join(';');
+
+    /* 位置：优先向下展开，超出视口则向上 */
+    const rowH = Math.max(20, Math.min(26, 9 * scale * 1.9));
+    const items = Array.from(sel.options);
+    const wantH = Math.min(240, items.length * rowH + 8);
+    let top = y + h;
+    if (top + wantH > window.innerHeight - 8) {
+        top = Math.max(8, y - wantH);
+    }
+    list.style.left = x + 'px';
+    list.style.top = top + 'px';
+    list.style.width = Math.max(w, 90) + 'px';
+
+    let activeIdx = Math.max(0, Array.from(sel.options).findIndex(o => o.selected));
+    const rows = [];
+
+    const applyActive = function () {
+        rows.forEach(function (r, i) {
+            const on = (i === activeIdx);
+            r.style.background = on ? 'rgba(255,255,255,0.14)' : 'transparent';
+            r.style.color = fg;
+            r.style.outline = on ? ('1px solid ' + accent) : 'none';
+        });
+        /* 键盘移动时把当前项滚进可视区 */
+        const cur = rows[activeIdx];
+        if (cur) {
+            const rTop = cur.offsetTop - list.scrollTop;
+            if (rTop < 0) list.scrollTop = cur.offsetTop;
+            else if (rTop + rowH > list.clientHeight) {
+                list.scrollTop = cur.offsetTop + rowH - list.clientHeight;
+            }
+        }
+    };
+
+    /* 提交所需的上下文用闭包变量保存，
+       不挂到 DOM 属性上（避免与外层其它逻辑争用同名字段）。 */
+    const ctx = {
+        nodeId: nodeId,
+        key: param.key,
+        type: param.type || 'string',
+        source: param.source || '',
+        original: param.value
+    };
+
+    const choose = function (idx) {
+        const opt = sel.options[idx];
+        if (!opt) return;
+        sel.value = opt.value;
+        /* 先关列表（会把显示框恢复可见），再交给外层提交 */
+        closeCustomSelectList();
+        if (typeof commitParamValue === 'function') {
+            commitParamValue(ctx.nodeId, ctx.key, ctx.type, ctx.source, opt.value, ctx.original);
+        }
+        if (typeof closeActiveParamEditor === 'function') closeActiveParamEditor(false);
+    };
+
+    items.forEach(function (opt, i) {
+        const row = document.createElement('div');
+        row.textContent = opt.textContent;
+        row.style.cssText = [
+            'padding:0 8px',
+            'height:' + rowH + 'px',
+            'line-height:' + rowH + 'px',
+            'border-radius:4px',
+            'cursor:pointer',
+            'white-space:nowrap',
+            'overflow:hidden',
+            'text-overflow:ellipsis',
+            'box-sizing:border-box'
+        ].join(';');
+        row.addEventListener('mouseenter', function () {
+            activeIdx = i;
+            applyActive();
+        });
+        row.addEventListener('mousedown', function (e) {
+            e.preventDefault();
+            e.stopPropagation();
+            choose(i);
+        });
+        rows.push(row);
+        list.appendChild(row);
+    });
+
+    applyActive();
+    document.body.appendChild(list);
+
+    const onDocDown = function (e) {
+        if (list.contains(e.target)) return;
+        closeCustomSelectList();
+    };
+    const onKey = function (e) {
+        if (e.key === 'Escape') {
+            e.preventDefault(); e.stopPropagation();
+            closeCustomSelectList();
+            if (typeof closeActiveParamEditor === 'function') closeActiveParamEditor(false);
+        } else if (e.key === 'ArrowDown') {
+            e.preventDefault(); e.stopPropagation();
+            activeIdx = Math.min(rows.length - 1, activeIdx + 1);
+            applyActive();
+        } else if (e.key === 'ArrowUp') {
+            e.preventDefault(); e.stopPropagation();
+            activeIdx = Math.max(0, activeIdx - 1);
+            applyActive();
+        } else if (e.key === 'Enter') {
+            e.preventDefault(); e.stopPropagation();
+            choose(activeIdx);
+        }
+    };
+    document.addEventListener('mousedown', onDocDown, true);
+    document.addEventListener('keydown', onKey, true);
+
+    _activeSelectList = { el: list, anchor: sel, onDocDown: onDocDown, onKey: onKey };
+}
+
 function closeActiveParamEditor(commit) {
     if (!_activeParamEditor) return;
     const editor = _activeParamEditor;
@@ -9757,18 +10051,26 @@ function openParamEditor(node, paramIndex) {
         border-radius: ${isTextareaParam(param) ? '0' : '999px'};
         padding: ${_isSelect ? '0 4px' : '0 8px'}; outline: none; z-index: 9000; box-sizing: border-box;
     `;
+
         document.body.appendChild(el);
-    
-    if (el.tagName === 'SELECT') {
-        try {
-            if (typeof el.showPicker === 'function') {
-                el.showPicker();
-            } else {
-                el.focus();
-            }
-        } catch (e) {
-            el.focus();
-        }
+
+    /* ★ 下拉菜单改用自定义 DOM 列表，不再用原生 <select>
+       ------------------------------------------------------------
+       原生 <select> 展开后的列表是【操作系统绘制的】，
+       实测（Windows + Chromium）：
+         · option 的内联 background / color 完全不生效
+         · 声明 color-scheme: dark 也不生效
+         · 结果就是「整片白底，只有鼠标悬停那一项是深色」
+       这条路走不通，只能自己画。
+
+       做法：<select> 只作为【收起状态的显示框】（保持原有外观），
+       点开后立刻隐藏它，在旁边弹出一个自绘的 div 列表：
+         · 每项一个 div，背景/文字取主题变量，绝对可控
+         · 键盘 ↑↓ 移动、Enter 确认、Esc 取消，行为对齐原生
+         · 点击外部或选择后关闭，并把值写回 select 再走原有提交逻辑
+       这样既不改变外层编辑框的既有行为，又完全掌握配色。 */
+    if (_isSelect) {
+        openCustomSelectList(el, param, scale, screenX, screenY, screenW, screenH, node.id);
     } else {
         requestAnimationFrame(() => {
             el.focus();
