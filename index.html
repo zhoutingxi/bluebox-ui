@@ -14364,6 +14364,25 @@ function deleteWorkflow(id, event) {
       window._currentWorkflowObj = null;
       /* 当前工作流已移除 → 预览回到单图/空态，避免残留参考图网格 */
       if (typeof syncPreviewAfterWorkflowChange === 'function') syncPreviewAfterWorkflowChange();
+
+      /* ★ 同步清空右上角参数面板
+         ------------------------------------------------------------
+         原来的问题是：删除当前选中的工作流后，上面这几行把
+         currentWorkflowId / _currentWorkflowObj 都清空了，
+         但【参数面板是另一套 DOM，不会自己跟着变】——
+         于是那个已经不存在的工作流的节点列表和参数，
+         仍然留在面板上，看起来像还能操作。
+
+         而且更危险的是：此时 _selectedNodeId 可能还指向
+         已删除工作流里的某个节点，后续操作会作用在空气上。
+
+         refreshParamsPopup() 内部已经处理了「没有当前工作流」的分支：
+           · 面板内容替换成「请先在工作流库中选择一个工作流」
+           · 节点计数归零
+           · 清空 _selectedNodeIds / _selectedNodeId
+           · 清空 prompt 布局相关状态，输入框恢复可用
+         所以这里直接调它即可，不需要重复实现。 */
+      if (typeof refreshParamsPopup === 'function') refreshParamsPopup();
     }
 
     purgeWorkflowRuntimeData(id);

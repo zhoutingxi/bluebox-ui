@@ -12417,7 +12417,48 @@ function _placeMenu(menu, clientX, clientY) {
 function openCanvasContextMenu(clientX, clientY) {
     closeNodeContextMenu();
     const selCount = selectedCount();
-    const menu = _makeMenuBox(180);
+    /* 宽度 180 → 230：说明文字提到 12.5px 后，
+       「精确添加组：先选中节点，」这一行在原宽度下会被挤压换行，
+       显得局促。230px 能容纳整行，观感更舒展。 */
+    const menu = _makeMenuBox(230);
+
+    /* ★ 「精确添加组」的说明行
+       ------------------------------------------------------------
+       背景：添加组有两种方式，但第二种几乎没人发现 ——
+         · 直接在空白处右键 → 「添加组」：在当前点击位置放一个默认大小的空组
+         · 先选中若干节点 → 再右键空白处：新组会【精确包围】这些节点
+
+       第二种明显更好用（组的大小和位置自动贴合选区，不用再手动拖），
+       但它没有任何入口提示，用户不知道要先选节点。
+
+       这里在菜单里加一行说明，告诉用户这个隐藏用法。
+       样式做成「非交互的提示条」：更小的字号、更低的透明度、
+       左侧一条竖线，并且不响应点击（pointer-events:none，
+       点击直接穿透到菜单背景，不会误触发任何动作）。 */
+    const _selHint = document.createElement('div');
+    /* ★ 字号从 10.5px 提到 12.5px
+       ------------------------------------------------------------
+       10.5px 是在「提示不该抢戏」的思路下定的，但实际效果是：
+       它和菜单项（13px）差得太多，读起来费力，容易被当成装饰忽略。
+
+       12.5px 只比菜单项小半号，既保持了「这是说明不是按钮」的层次，
+       又保证了一眼能读清。
+       透明度也从 0.55 提到 0.72 —— 单靠降透明度区分层次，
+       在深色背景上会显得发灰、更不清楚，所以主要靠字号和左侧竖线区分。 */
+    _selHint.style.cssText = [
+        'padding:7px 9px 8px',
+        'margin-bottom:5px',
+        'border-left:2px solid rgba(255,255,255,0.3)',
+        'font-size:12.5px',
+        'line-height:1.6',
+        'opacity:0.72',
+        'pointer-events:none',
+        'user-select:none'
+    ].join(';');
+    _selHint.innerHTML = selCount > 0
+        ? '精确添加组：已选中 ' + selCount + ' 个节点，<br>「添加组」会自动包围它们'
+        : '精确添加组：先选中节点，<br>再右击空白区域';
+    menu.appendChild(_selHint);
 
     if (selCount > 0) {
         /* ★ 有选中节点：新组自动包围选区，贴着节点生成 */
@@ -15158,9 +15199,35 @@ function sanitizeWorkflowForSubmit(wf, opts) {
         delete copy._muted;
         delete copy._collapsed;
         delete copy.pos;
-        delete copy._meta;
         delete copy._width;
         delete copy._height;
+
+        /* ★ 保留 _meta.title（节点标题），不再整块删除
+           ------------------------------------------------------------
+           原来这里写的是 delete copy._meta，把整个 _meta 都删掉了，
+           于是导出的 API 文件里【没有任何节点名称】。
+
+           主页「导入工作流」读的是：
+             (nd._meta && nd._meta.title) || nd.class_type || ('节点' + id)
+           _meta 没了就只能退回 class_type 或数字 ID 显示 ——
+           这就是「导入后节点名全变成数字号」的原因。
+
+           _meta 是纯 UI 字段，ComfyUI 服务端不认识也会直接忽略，
+           保留它不影响执行；但能让导出的文件在导回主页/链路图时
+           保持原有的中文标题。
+
+           只保留 title，其余字段（如果有）仍然清掉 ——
+           避免以后 _meta 里加入别的内部状态被一起带出去。 */
+        if (copy._meta && typeof copy._meta === 'object') {
+            const _title = copy._meta.title;
+            if (typeof _title === 'string' && _title.trim()) {
+                copy._meta = { title: _title };
+            } else {
+                delete copy._meta;
+            }
+        } else {
+            delete copy._meta;
+        }
 
         // 4. widgets_values 不提交
         delete copy.widgets_values;
