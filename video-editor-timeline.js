@@ -5060,6 +5060,76 @@
     }
   }
 
+  /* ============================================================
+   * ★ 界面音效（与主页 / 链路图 / 遮罩编辑器共用 ui-sound.js）
+   * ------------------------------------------------------------
+   *  按「功能语义」选音色，不按页面选 —— 同一个动作在任何页面
+   *  听起来都应该一样：
+   *
+   *    ve-btn（普通按钮）    → click
+   *    ve-btn primary（主操作）→ toggle（略重一点）
+   *    ve-btn warn（危险）   → 不响（如删除，交给后续的确认流程）
+   *    导出完成 / 失败       → success / error
+   *    打开 / 关闭弹层       → open / close
+   *    选中时间轴片段        → select
+   *
+   *  用事件委托挂在 document 上，避免给几十个动态按钮逐个绑定。
+   *  所有调用都 try/catch 包裹：音效绝不该影响视频编辑主流程。
+   * ============================================================ */
+  function _sfx(kind) {
+    try { if (window.UiSound) window.UiSound.play(kind); } catch (e) { }
+  }
+
+  (function initVideoEditorSounds() {
+    if (!window.UiSound) return;
+
+    document.addEventListener('pointerdown', function (ev) {
+      try {
+        if (ev.button !== 0) return;
+        const t = ev.target;
+        if (!t || !t.closest) return;
+
+        /* 输入框里打字不发声 */
+        if (t.closest('input[type=text], input[type=search], input[type=number], textarea, [contenteditable="true"]')) {
+          return;
+        }
+        /* 视频元素自带的控制条不发声 */
+        if (t.closest('video')) return;
+
+        const btn = t.closest('.ve-btn, .ve-res-btn, .ve-scrollbar-btn, .ve-zoom-btn, button, [role="button"]');
+        if (!btn) return;
+        if (btn.disabled) return;
+
+        /* 危险操作（删除类）不发声：
+           这些按钮点下去通常还会弹确认框，两声叠在一起很吵，
+           而且「删除」本身不该有愉悦的反馈音。 */
+        if (btn.classList.contains('warn') || btn.classList.contains('danger')) return;
+
+        /* 主操作按钮（导出等）用 toggle，比普通 click 略重，暗示「这是个大事」 */
+        if (btn.classList.contains('primary')) {
+          _sfx('toggle');
+        } else {
+          _sfx('click');
+        }
+      } catch (e) { }
+    }, true);
+
+    /* 时间轴片段选中：点击 .ve-clip 之类的元素时给 select 音。
+       具体类名在 timeline 里定义，这里用属性/结构判断更稳妥：
+       有任何带 data-clip-id 或被 .selected 标记的元素都算。 */
+    document.addEventListener('click', function (ev) {
+      try {
+        const t = ev.target;
+        if (!t || !t.closest) return;
+        const clip = t.closest('.ve-clip, [data-clip-id]');
+        if (!clip) return;
+        /* 拖动片段时不发声（mousemove 会连续触发） */
+        if (window._veDragging) return;
+        _sfx('select');
+      } catch (e) { }
+    }, true);
+  })();
+
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', init);
   } else {

@@ -420,6 +420,179 @@
         osc.stop(t0 + total + 0.05);
     }
 
+    /* ============================================================
+     *  噪声发声单元
+     * ------------------------------------------------------------
+     *  为什么需要它
+     *  ------------------------------------------------------------------
+     *  voice() 只会产生【乐音】—— 有明确音高、能听出「哆来咪」。
+     *  但很多真实动作的声音不是乐音，而是噪声：
+     *
+     *    「嚓」= 纸张摩擦、布料摩擦  → 宽频噪声 + 快速衰减
+     *    「啪」= 硬物碰撞、击掌      → 极短宽频噪声 + 少量低频冲击
+     *
+     *  乐音听起来像「电子提示音」，噪声才像「东西真的动了」。
+     *  这就是为什么滑音会显得诙谐 —— 滑音是音乐化处理，
+     *  而文件落地、节点放下都是物理动作，需要物理质感。
+     *
+     *  @param {object} o
+     *    dur      总时长（秒）
+     *    gain     音量
+     *    filter   滤波类型 'lowpass' | 'highpass' | 'bandpass'
+     *    freq     滤波截止/中心频率
+     *    q        滤波 Q 值（bandpass 时决定带宽）
+     *    attack   起音（秒），默认极短
+     *    decayPow 衰减曲线指数，越大衰减越快（越「干」）
+     *    delay    相对延迟
+     *    fx       效果发送 { dry, delay, reverb }
+     * ============================================================ */
+    function noise(o) {
+        const ctx = ensureCtx();
+        if (!ctx) return;
+        o = o || {};
+
+        const t0 = ctx.currentTime + (o.delay || 0);
+        const dur = (o.dur === undefined ? 0.12 : o.dur);
+        const peak = (o.gain === undefined ? 0.3 : o.gain);
+        const attack = (o.attack === undefined ? 0.001 : o.attack);
+        const decayPow = (o.decayPow === undefined ? 3 : o.decayPow);
+
+        /* 生成一段白噪声缓冲。
+           长度按 dur 算，但至少 1 个采样，避免极端参数报错。
+           噪声本身不衰减 —— 衰减交给下面的包络做。 */
+        const sr = ctx.sampleRate;
+        const len = Math.max(1, Math.floor(sr * (dur + 0.02)));
+        const buf = ctx.createBuffer(1, len, sr);
+        const data = buf.getChannelData(0);
+        for (let i = 0; i < len; i++) {
+            data[i] = Math.random() * 2 - 1;
+        }
+
+        const src = ctx.createBufferSource();
+        src.buffer = buf;
+
+        /* 滤波：噪声的「质感」几乎完全由这里决定
+             lowpass  → 沉闷、厚实（像布）
+             highpass → 尖锐、清脆（像纸/塑料）
+             bandpass → 有「嘶」的中频感（像摩擦）
+
+           ★ 为什么要支持两级串联
+             真实的纸张摩擦不是单一频段：它同时有
+               · 低频的「呼呼」体感（纸面整体滑动）
+               · 高频的「簌簌」细节（纤维颤动）
+             只用一级滤波，要么闷、要么刺，都像电子音。
+             串联与一个 lowpass 就能切出一个可信的宽频「带」。 */
+        let node = src;
+        if (o.filter) {
+            const f = ctx.createBiquadFilter();
+            f.type = o.filter;
+            f.frequency.value = (o.freq === undefined ? 2000 : o.freq);
+            if (o.q !== undefined) f.Q.value = o.q;
+
+            /* ★ 滤波器扫频（freqSweepTo）
+               ------------------------------------------------------------
+               让截止频率在声音持续期间从 freq 滑到 freqSweepTo。
+               效果是「音色逐渐变闷/变亮」，但【没有音高】——
+               所以听感上仍然是一个声音在变化，
+               不会像真的音高滑落那样产生第二个音。
+
+               这条是「删除声要下沉但不能出现两声」的关键手段：
+                 音高滑落 → 两个音（噗、咚）
+                 滤波扫频 → 一个音在变（噗↘） */
+            if (o.freqSweepTo && o.freqSweepTo !== o.freq) {
+                try {
+                    f.frequency.setValueAtTime(
+                        Math.max(20, o.freq === undefined ? 2000 : o.freq), t0);
+                    f.frequency.exponentialRampToValueAtTime(
+                        Math.max(20, o.freqSweepTo), t0 + dur * 0.85);
+                } catch (e) { }
+            }
+
+            src.connect(f);
+            node = f;
+        }
+        if (o.filter2) {
+            const f2 = ctx.createBiquadFilter();
+            f2.type = o.filter2;
+            f2.frequency.value = (o.freq2 === undefined ? 2000 : o.freq2);
+            if (o.q2 !== undefined) f2.Q.value = o.q2;
+            node.connect(f2);
+            node = f2;
+        }
+
+        const g = ctx.createGain();
+
+        /* 包络有两种形态，用「是撞击还是滑动」来区分 */
+
+        if (o.swell) {
+            /* ★ 渐强型（swell）：用于摩擦、滑动这类「持续动作」
+               ------------------------------------------------------------
+               翻书页、拖动纸张不是「一击即停」，而是：
+                 起 → 纸张开始移动，摩擦声由小变大 → 滑到底 → 渐收
+
+               所以包络是：慢起音 → 峰值 → 中等速度回落。
+               与撞击型的「瞬间到顶再急速衰减」完全不同 ——
+               这正是「嚓」（撞击）和「哗」（翻页）的区别所在。
+
+               起音时间由 o.attack 控制，通常 30~60ms。
+               衰减用指数，但比撞击型平缓（不然又变成「嚓」了）。 */
+            const swellPeakT = t0 + Math.max(0.005, attack);
+            g.gain.setValueAtTime(0.0001, t0);
+            /* 渐强：线性上升更接近「纸被逐渐带动」的感觉，
+               指数上升在开头几乎无声，听起来像延迟发声。 */
+            g.gain.linearRampToValueAtTime(Math.max(0.0002, peak), swellPeakT);
+            /* 回落：先慢后快，符合滑动结束时的自然收声 */
+            g.gain.exponentialRampToValueAtTime(
+                Math.max(0.0002, peak * 0.45),
+                t0 + dur * 0.62);
+            g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+        } else {
+            /* 撞击型（默认）：极快起音 + 急速衰减
+               噪声类音效的「干脆感」全靠这个 ——
+               起音哪怕慢 10ms，听起来就会变成「呼」而不是「啪」。 */
+            g.gain.setValueAtTime(0.0001, t0);
+            g.gain.exponentialRampToValueAtTime(Math.max(0.0002, peak), t0 + attack);
+
+            /* 分段衰减：用几个点近似指数曲线，
+               比单条 exponentialRamp 更能控制「前段拖不拖」。
+               第 1 个点落在 12% 处降到峰值 12%，
+               这一步决定了听到的是「啪」还是「轰」。 */
+            const midT = t0 + attack + dur * 0.12;
+            g.gain.exponentialRampToValueAtTime(Math.max(0.0002, peak * 0.12), midT);
+            g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+        }
+
+        node.connect(g);
+
+        /* 效果发送（与 voice 一致的分发规则） */
+        const fx = o.fx || {};
+        const sendDry = (fx.dry === undefined ? 1 : fx.dry);
+        const sendDelay = (fx.delay === undefined ? 0.1 : fx.delay);
+        const sendReverb = (fx.reverb === undefined ? 0.2 : fx.reverb);
+
+        if (sendDry > 0) {
+            const gd = ctx.createGain();
+            gd.gain.value = sendDry;
+            g.connect(gd);
+            gd.connect(_dry);
+        }
+        if (sendDelay > 0 && _delayIn) {
+            const gdl = ctx.createGain();
+            gdl.gain.value = sendDelay;
+            g.connect(gdl);
+            gdl.connect(_delayIn);
+        }
+        if (sendReverb > 0 && _reverbIn) {
+            const grv = ctx.createGain();
+            grv.gain.value = sendReverb;
+            g.connect(grv);
+            grv.connect(_reverbIn);
+        }
+
+        src.start(t0);
+        try { src.stop(t0 + dur + 0.05); } catch (e) { }
+    }
+
     /**
      * 失谐和弦：同音高叠放多个微偏移的振荡器。
      *
@@ -749,30 +922,288 @@
            这个音效独立于 click：click 是「按到按钮」，
            这个是「选中了一张图」，语义不同应当听觉不同。 */
         select: function () {
-            /* ★ 音量必须给足
+            /* ★ 翻书页声
                ------------------------------------------------------------
-               实际听到的响度是四级相乘的结果：
-                   gain × dry发送 × 干声总线(0.75) × 主音量(0.26)
-               之前 gain 只有 0.10，乘完只剩 0.018 —— 几乎听不见。
-               这里提到 0.38，最终约 0.070，与 click 同量级。
+               从双音（2093 + 2637）改成纸张摩擦的【噪声】。
 
-               时长也略延长（0.10 → 0.13s）：
-               太短的音在低音量下更容易被忽略。 */
-            voice({ freq: 2093, type: 'sine',
-                    attack: 0.002, hold: 0.010, release: 0.13,
-                    gain: 0.38,
-                    fx: { dry: 0.95, delay: 0.04, reverb: 0.10 } });
-            voice({ freq: 2637, type: 'sine',
-                    attack: 0.002, hold: 0.008, release: 0.10,
-                    gain: 0.20, delay: 0.040,
-                    fx: { dry: 0.9, delay: 0.03, reverb: 0.08 } });
+               为什么这个动作用噪声更贴切：
+                 点图库缩略图是「在一叠图里翻到某一张」——
+                 它天然对应翻页这个物理动作。
+                 而乐音（哪怕两个音）听起来始终是「电子提示」，
+                 噪声才有「东西真的被翻开」的质感。
+
+               三层叠加，模拟真实翻页：
+
+                 ① 主体摩擦：宽带噪声
+                    1000Hz 低通 串 700Hz 高通 → 只留中间一段
+                    这样既有中频的「实」又不至于闷。
+                    用 swell 渐强包络：声音由小变大再收，
+                    这是「持续滑动」而不是「一击」。
+
+                 ② 纸张纤维的高频细节
+                    4200Hz 高通，音量较小、更短
+                    负责那一点「簌」的锐度 ——
+                    只有低频的噪声听起来像布，加上高频才像纸。
+
+                 ③ 起手的轻触
+                    极短的低频噪声，模拟手指按住纸边
+                    没有它，声音会显得凭空出现。
+
+               ★ 时长：0.22s → 0.13s
+                 第一版为了体现「翻页是个过程」给到了 0.22 秒，
+                 连续点缩略图时会觉得声音还没散尽下一次就来了。
+
+                 压缩时不是等比缩 —— 那样会失去「渐强」的特征：
+                   · 起音 0.045 → 0.026：仍然保留由小到大的过程，
+                     但它是「快速翻过」而不是「慢慢掀起」
+                   · 主体 0.22 → 0.13：整体缩短约 40%
+                   · 高频层 0.16 → 0.10：跟着主体一起收，
+                     避免主体结束了高频还在拖一条尾巴
+
+                 峰值时刻大约在 0.026s，之后一路回落到 0.13s 结束，
+                 听感是干脆的一下「哗」，而不是一段「沙——」。 */
+            /* ① 主体摩擦：宽带 + 渐强包络
+               dur 0.13 → 0.10，起音 0.026 → 0.020。
+               起音不能再压了：低于 15ms 就听不出「渐强」，
+               会退化成撞击型的「嚓」。0.020 是保留翻页感的下限。 */
+            /* 定版：dur 0.06s / gain 0.18 / attack 0.022s
+               ------------------------------------------------------------
+               注意起音占了全程的 1/3（0.022 / 0.06）：
+               渐强段被拉长、回落段被压短，整体听感更接近
+               「快速掀一下」而不是「完整翻一页」——
+               这是这一版与之前最大的手感差别，属于刻意取舍。 */
+            noise({ dur: 0.06, gain: 0.18, attack: 0.022,
+                    swell: true,
+                    filter: 'lowpass', freq: 3400,
+                    filter2: 'highpass', freq2: 700, q2: 0.7,
+                    fx: { dry: 0.95, delay: 0.03, reverb: 0.08 } });
+
+            /* ② 高频纤维细节：跟着一起缩，且要在主体结束前收干净 */
+            noise({ dur: 0.045, gain: 0.065, attack: 0.015, delay: 0.003,
+                    swell: true,
+                    filter: 'highpass', freq: 4200,
+                    fx: { dry: 0.9, delay: 0.02, reverb: 0.06 } });
+
+            /* ③ 起手轻触：极短 */
+            noise({ dur: 0.018, gain: 0.065, attack: 0.001,
+                    filter: 'lowpass', freq: 900,
+                    fx: { dry: 0.95, delay: 0, reverb: 0.04 } });
         },
 
-        /* 拖放落位：低频「着陆」+ 混响尾，像飞船轻触地面 */
+        /* 链路图节点点选：单音
+           ------------------------------------------------------------
+           select 是双音（2093 + 2637，后者延后 40ms），
+           那个「拈-拈」的双触点适合「从图库里挑一张图」——
+           它暗示逐个点选时的一点节奏感。
+
+           但链路图里点节点是另一回事：
+             · 节点通常是「先点开看参数，再点另一个比较」
+             · 动作更离散，不需要那一层节奏
+             · 而且画布上视觉反馈已经很明确（边框高亮、参数面板刷新），
+               再给两下音反而显得啰嗦
+
+           所以节点点选改为单音：同一频段（2093Hz，保持「点选」的
+           音区一致），但只用一击，时长稍长一点让它站得住。
+
+           为什么还是 2093Hz：
+             保持「点选」这个语义的音区统一 —— 用户听到这个高度
+             就知道「选中了某个东西」，只是这次是一下而不是两下。 */
+        nodeSelect: function () {
+            voice({ freq: 2093, type: 'sine',
+                    attack: 0.002, hold: 0.012, release: 0.20,
+                    gain: 0.36,
+                    /* ★ 只给单音，但音量不能减半 ——
+                       双音时两个音叠加会更响，单音要单独撑住响度。
+                       0.36 略低于 select 主音的 0.38，
+                       因为少了第二个音的叠加，实际听感已经相当。 */
+                    fx: { dry: 0.95, delay: 0.05, reverb: 0.12 } });
+        },
+
+        /* 图库导入落图：「嚓」
+           ------------------------------------------------------------
+           原来用 330→196Hz 的下滑音，听起来像卡通音效，
+           和「文件放进图库」这件事实在没有关系。
+
+           改成物理声音：一叠纸/一张照片被放下时的摩擦声。
+           构成是【带通噪声】而不是振荡器 —— 没有音高，所以不会被
+           听成旋律；带通落在 3.2kHz 附近，是纸张摩擦最集中的频段。
+
+           两层叠加：
+             第 1 层 短促高频 → 那一下「擦」
+             第 2 层 稍低稍长 → 落定后的余感（不是回声，是材质残余）
+
+           时长也很关键：0.10 秒。再长就变成「嘶——」，
+           再短就只剩一个「嗒」听不出是纸。
+           延迟和混响都压得很低：落图是干爽的动作，不需要空间感。 */
         drop: function () {
-            voice({ freq: 330, toFreq: 196, type: 'sine',
-                    attack: 0.008, hold: 0.03, release: 1.0, gain: 0.30,
-                    fx: { dry: 0.7, delay: 0.3, reverb: 0.85 } });
+            /* 「擦」的主体：高频带通噪声，极短 */
+            noise({ dur: 0.10, gain: 0.34, attack: 0.001,
+                    filter: 'bandpass', freq: 3200, q: 1.1,
+                    fx: { dry: 0.95, delay: 0.04, reverb: 0.10 } });
+            /* 材质残余：稍低、稍长，给一点「厚度」 */
+            noise({ dur: 0.075, gain: 0.16, attack: 0.002, delay: 0.012,
+                    filter: 'bandpass', freq: 1500, q: 1.6,
+                    fx: { dry: 0.85, delay: 0.03, reverb: 0.08 } });
+        },
+
+        /* 链路图节点落地：「啪」
+           ------------------------------------------------------------
+           与 drop 的区别（很重要，两者要能听出来）：
+             drop  = 软的东西放下 → 噪声偏宽、偏长、有摩擦感「嚓」
+             nodeLand = 硬的方块落下 → 噪声极短、偏高频、干脆「啪」
+
+           构成：
+             ① 极短高频噪声（4.5kHz）→ 撞击的「啪」
+                时长只有 0.035 秒，比 drop 短一半以上
+             ② 一点低频冲击（120Hz 正弦，带下滑）→ 是「方块有重量」
+                没有这一层，纯噪声只有「啪」没有「落地」感
+
+           两者结合才像「一个方块被放到画布上」。 */
+        nodeLand: function () {
+            /* ★ 提亮版「啪」
+               ------------------------------------------------------------
+               上一版听起来发闷，原因有三：
+
+               ① 高频噪声衰减太快（4.5ms 就掉到 12%）
+                  高频需要一点时间才能被耳朵感知，衰减过急会显得「薄」
+                  而不是「脆」。这里把时长放宽到 0.055s。
+
+               ② 高通 4500Hz 偏低
+                  人耳在 2~5kHz 最敏感，能量堆在这里会觉得「响但不亮」。
+                  提到 6000Hz 后，主体落在更靠上的位置，
+                  听感从「啪（闷）」变成「啪！（清脆）」。
+                  同时用 Q 稍微抬起截止点，让高频更突出。
+
+               ③ 低频冲击太重太长
+                  原来 150Hz 正弦持续 0.081s，比撞击声本身长一倍多 ——
+                  撞完了低频还在响，就是「闷」的直接来源。
+                  现在增益降到 0.11、时长压到 0.045s，
+                  只保留一点点「有重量」的暗示，不再主导听感。
+
+               另外加了一层极短的高频「尖」：
+                 8kHz 的 12ms 噪声，几乎只是一声啮音，
+                 作用是给「啪」加一个清晰的起音边缘，
+                 这是让声音显得「锐利」的关键。 */
+            /* ① 主撞击：高频宽带噪声，略放宽时长 */
+            noise({ dur: 0.055, gain: 0.34, attack: 0.0006,
+                    filter: 'highpass', freq: 6000, q: 0.9,
+                    fx: { dry: 1.0, delay: 0.02, reverb: 0.05 } });
+
+            /* ② 起音尖：极短极高频，负责「锐」 */
+            noise({ dur: 0.012, gain: 0.22, attack: 0.0003,
+                    filter: 'highpass', freq: 8000,
+                    fx: { dry: 1.0, delay: 0, reverb: 0 } });
+
+            /* ③ 重量暗示：低频只留一点，时长比撞击更短 */
+            voice({ freq: 220, toFreq: 180, type: 'sine',
+                    attack: 0.001, hold: 0.004, release: 0.045,
+                    gain: 0.11,
+                    fx: { dry: 0.92, delay: 0.015, reverb: 0.04 } });
+        },
+
+        /* 删除 / 清除：「噗」
+           ------------------------------------------------------------
+           场景：点缩略图右上角的 ×、点预览窗的扫帚。
+
+           设计原则：删除类操作不该有「愉悦」或「完成」的暗示。
+             · 不用乐音（有音高 = 悦耳 = 像提示成功）
+             · 不用 select 那种清脆高频（太轻快）
+             · 也不用 nodeLand 的「啪」（那是放置，方向相反）
+
+           合适的质感是「东西被带走时的气流声」：
+             一声低沉的、带点「呼」的短促气声 —— 像把纸抽走。
+
+           构成：
+             ① 中低频的气声主体（lowpass 800Hz）
+                为什么压这么低：低频 + 噪声 = 「噗」，
+                这个音区天生不带情绪，属于「中性结束」。
+
+             ② 极短的高频气口（highpass 3500Hz，音量很小）
+                只负责让起音有个清晰的边缘，
+                没有它，纯低频噪声会听起来像「嗡」而不是「噗」。
+
+             ③ 一点点向下的音高滑落（220 → 150Hz）
+                暗示「离开/下沉」。这是唯一用到 voice 的地方，
+                幅度很小，不会让整体听起来有旋律感。
+
+           总时长约 0.11 秒 —— 干脆但不像「啪」那么有攻击性。 */
+        dismiss: function () {
+            /* ★ 只有一层，一次发声
+               ------------------------------------------------------------
+               上一版用了三层独立声源：
+                 noise(噗) + noise(高频气口) + voice(220→150Hz 咚)
+               其中那个 voice 是独立音高，人耳直接听成了第二声「咚」，
+               于是整个效果变成「噗、咚」两声 —— 与「删除」这种
+               一次动作的语义不符。
+
+               现在合并成一条噪声链，靠【滤波器扫频】制造下沉感：
+                 · 不做音高滑落（那会产生第二个音）
+                 · 而是让 lowpass 的截止频率从 1200Hz 一路降到 300Hz
+                   听感是「气声逐渐变闷、被吸走」，是一声内部的运动，
+                   而不是两声。
+
+               起音气口也吸收进来了：attack 缩短到 1.5ms，
+               高频成分由扫频起点 1200Hz 自然带出，
+               不再需要单独一层高频噪声。 */
+            noise({ dur: 0.13, gain: 0.26, attack: 0.0015,
+                    /* 用低通扫频做「下沉」：
+                       起点 1200Hz 有一点气口的亮度，
+                       终点 300Hz 只剩闷闷的余气。 */
+                    filter: 'lowpass', freq: 1200, q: 0.9,
+                    freqSweepTo: 300,
+                    fx: { dry: 0.96, delay: 0.015, reverb: 0.08 } });
+        },
+
+        /* 节点名称：一声短促的「叩」，像轻敲一块小玻璃片
+           ------------------------------------------------------------
+           场景：参数面板里点某个节点的名字，把它设为当前选中节点。
+           这个动作比「切换工作流」轻，比「点普通按钮」需要更多确认感 ——
+           因为它改变的是「接下来要编辑哪个节点」。
+
+           设计要点（与现有音色全部错开）：
+
+           ① 频段：1046Hz（C6）
+              现有音色用过 392/440/523/587/659/698/784/880/1175/1568/
+              1760/2093/3136，唯独漏了 1046 —— 正好落在「清亮但不刺耳」
+              的甜点上，且不会被误认成其他音效。
+
+           ② 波形：三角波
+              click 用 sine（太柔）、workflow 用 sine+triangle（偏冷）。
+              这里纯三角波有轻微的「木质感」，敲击感比纯正弦清楚，
+              又不会像方波那样刺。
+
+           ③ 双音错开 22ms，形成极短的「嗒-嗒」
+              两个音相差四度（1046 → 1397），不是和弦，只是「两个触点」，
+              听感像指甲轻叩两下玻璃 —— 这是它有别于所有其他音效的地方。
+
+           ④ 时长很短（0.16s），不带长尾
+              这是列表里的高频操作，不能拖泥带水。
+
+           ⑤ 音量 0.26：与 click（0.16）比略响，与 start（0.30）接近，
+              处在「能听清但不打断」的层次。 */
+        nodePick: function () {
+            /* ★ 时长与音量都上调（原 release 0.16s / gain 0.26）
+               ------------------------------------------------------------
+               诊断确认 play() 每次都返回 ok、AudioContext 始终 running，
+               说明代码执行没问题 —— 那「偶尔没声音」就只能来自
+               声音本身太短太轻，在系统音频层被吞掉：
+
+                 · 0.16 秒的释放，遇到音频调度抖动（几十毫秒）
+                   就可能整个落进两次调度的间隙里，听起来像「没响」
+                 · 音量 0.056 的输出，在系统音量偏低、耳机灵敏度一般时
+                   容易淹没在环境声里
+
+               现在把释放拉到 0.28s、音量提到 0.34，
+               可闻时长翻倍、响度提高约 30%，在同样的调度抖动下
+               稳定性会明显改善。 */
+            voice({ freq: 1046, type: 'triangle',
+                    attack: 0.003, hold: 0.02, release: 0.28,
+                    gain: 0.34,
+                    fx: { dry: 0.90, delay: 0.12, reverb: 0.22 } });
+            voice({ freq: 1397, type: 'triangle',
+                    attack: 0.003, hold: 0.016, release: 0.22,
+                    gain: 0.18, delay: 0.024,
+                    fx: { dry: 0.87, delay: 0.10, reverb: 0.18 } });
         }
     };
 
@@ -800,39 +1231,113 @@
        同音色的去重（THROTTLE_WINDOW）仍然保留，
        避免同一个音效被连续触发时炸成一片。 */
     const NO_GLOBAL_THROTTLE = {
-        zoomIn: 1,    /* 大图弹窗：双击时紧跟在 click 之后 */
-        compare: 1,   /* 对比弹窗：紧跟在 click 之后 */
-        workflow: 1   /* 工作流切换：紧跟在 click 之后 */
+        zoomIn: 1,     /* 大图弹窗：双击时紧跟在 click 之后 */
+        compare: 1,    /* 对比弹窗：紧跟在 click 之后 */
+        workflow: 1,   /* 工作流切换：紧跟在 click 之后 */
+        /* 节点名点选：这一条是后来补的。
+           ------------------------------------------------------------
+           用户反馈「偶尔点了没声音」，实际有两条路径会撞上节流：
+             · 快速连点两个不同节点（间隔 < 90ms）
+             · 刚点过别的按钮（如折叠箭头）再点节点名
+           此外它自己还有 320ms 的同音色去重，连续点同一节点也静音。
+
+           节点名是列表里的高频操作，用户预期「点一下就该有反馈」，
+           被节流拦掉会显得功能时灵时不灵。
+           所以把它移出全局节流，并把自身去重窗口压到很短（见下）。 */
+        nodePick: 1
     };
 
+    /* 个别音效需要更短的同音色去重窗口。
+       nodePick 是列表高频点击，320ms 太长 —— 快速点几个节点时会漏掉中间几个。
+       压到 70ms：足以防止同一次点击被重复触发，又不会吞掉连续的有效操作。 */
+    const SHORT_THROTTLE = { nodePick: 70 };
+
+    /**
+     * 播放音效。
+     * @returns {string} 诊断结果：'ok' | 'disabled' | 'unknown' | 'muted'
+     *                   | 'global-throttle' | 'same-throttle' | 'no-ctx' | 'error'
+     *   返回非 'ok' 时说明没出声，值表示被哪一步拦下 ——
+     *   排查「偶尔没声音」时非常有用。
+     */
     function play(kind) {
-        if (!_enabled) return;
+        if (!_enabled) return 'disabled';
         const fn = PRESETS[kind];
-        if (!fn) return;
+        if (!fn) return 'unknown';
 
         /* 静音窗口内：消息音一律不响（关键音不受影响） */
-        if (MESSAGE_KINDS[kind] && isMuted()) return;
+        if (MESSAGE_KINDS[kind] && isMuted()) return 'muted';
 
         const now = (global.performance && performance.now)
             ? performance.now() : Date.now();
 
         /* 全局节流：只对普通音效生效 */
-        if (!NO_GLOBAL_THROTTLE[kind] && now - _lastPlayAt < MIN_INTERVAL) return;
-
-        /* 同音色去重：所有音效都保留，防止连点炸音 */
-        const lastSame = _lastByKind[kind] || 0;
-        if (now - lastSame < THROTTLE_WINDOW) return;
-
-        const ctx = ensureCtx();
-        if (!ctx) return;
-        if (ctx.state === 'suspended') {
-            try { ctx.resume(); } catch (e) { }
+        if (!NO_GLOBAL_THROTTLE[kind] && now - _lastPlayAt < MIN_INTERVAL) {
+            return 'global-throttle';
         }
 
-        _lastPlayAt = now;
-        _lastByKind[kind] = now;
+        /* 同音色去重：所有音效都保留，防止连点炸音。
+           窗口长度可以按音效覆盖 —— 高频列表操作需要更短的窗口，
+           否则连续点击会被吞掉中间几次。 */
+        const sameWindow = SHORT_THROTTLE[kind] || THROTTLE_WINDOW;
+        const lastSame = _lastByKind[kind] || 0;
+        if (now - lastSame < sameWindow) return 'same-throttle';
 
-        try { fn(); } catch (e) { }
+        const ctx = ensureCtx();
+        if (!ctx) return 'no-ctx';
+
+        /* ★ 上下文挂起时必须等 resume 完成再发声
+           ------------------------------------------------------------
+           这是「偶尔没声音」的真正原因。
+
+           resume() 是【异步】的。原来这里调完就立刻往下走、
+           马上 new Oscillator 并 start(ctx.currentTime) ——
+           但如果上下文还处于 suspended，currentTime 是【冻结】的，
+           新声音的起始时间全落在同一个冻结时刻上，
+           等上下文真正恢复时，这些音要么一起挤在一点，要么已经过期，
+           听感就是「这一次没响」。下一次点击时上下文早已就绪，于是又正常了
+           —— 正好是「时有时无、概率不低」的表现。
+
+           修法：检测到 suspended 时，先 await resume()，再发声。
+           play() 因此变成 async（调用方都不依赖返回值，安全）。 */
+        function _doPlay() {
+            _lastPlayAt = now;
+            _lastByKind[kind] = now;
+            try { fn(); } catch (e) { return 'error'; }
+            return 'ok';
+        }
+
+        if (ctx.state !== 'running') {
+            /* 先标记占用，避免 resume 期间被其他调用重复触发同一音效 */
+            _lastPlayAt = now;
+            _lastByKind[kind] = now;
+
+            const _rv = function () {
+                try { fn(); } catch (e) { return 'error'; }
+                return 'ok';
+            };
+
+            try {
+                const p = ctx.resume();
+                /* resume 在某些浏览器里返回 undefined（旧实现），要兼容 */
+                if (p && typeof p.then === 'function') {
+                    return p.then(function () {
+                        /* ★ resume 之后 currentTime 才恢复走动。
+                           fn() 内部会读 ctx.currentTime 作为起点，
+                           所以必须等这个 then 执行，不能提前调。 */
+                        return _rv();
+                    }).catch(function () {
+                        /* resume 失败（如用户尚未交互）：尽力播一次 */
+                        return _rv();
+                    });
+                }
+                /* 没有返回 Promise：同步执行，声音会随上下文恢复一起播放 */
+                return _rv();
+            } catch (e) {
+                return _rv();
+            }
+        }
+
+        return _doPlay();
     }
 
     function setEnabled(on) {
@@ -863,7 +1368,26 @@
         /* 静音窗口：执行期间屏蔽消息提示音，避免连成一串 */
         muteFor: muteFor,
         unmute: unmute,
-        isMuted: isMuted
+        isMuted: isMuted,
+        /* 调试用：把内部状态吐出来，便于排查「偶尔没声音」 */
+        _debugState: function (kind) {
+            const now = (global.performance && performance.now) ? performance.now() : Date.now();
+            return {
+                enabled: _enabled,
+                ctxState: _ctx ? _ctx.state : 'null',
+                /* ★ currentTime：音频时钟。
+                   上下文挂起时它会【停住不动】。
+                   连点两次看这两个值有没有变，就能确认时钟是否在走 ——
+                   这是判断「声音被冻结」的关键指标。 */
+                currentTime: _ctx ? Math.round(_ctx.currentTime * 1000) / 1000 : null,
+                masterGain: _master ? _master.gain.value : null,
+                volume: _volume,
+                muted: isMuted(),
+                sinceLastPlay: Math.round(now - _lastPlayAt),
+                sinceSame: kind ? Math.round(now - (_lastByKind[kind] || 0)) : null,
+                kind: kind || null
+            };
+        }
     };
 
 })(window);

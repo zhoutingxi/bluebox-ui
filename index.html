@@ -8591,6 +8591,11 @@ function initUiSounds() {
   window._uiSoundsBound = true;
 
   document.addEventListener('pointerdown', function (e) {
+    /* 临时诊断：确认每次点击是否都进入了这个监听器 */
+    if (window._DEBUG_SOUND) {
+      console.log('[pointerdown] 进入 | target=', e.target && e.target.tagName,
+        e.target && e.target.className, '| button=', e.button);
+    }
     try {
       if (e.button !== 0) return;              // 只响应左键
       const t = e.target;
@@ -8616,6 +8621,61 @@ function initUiSounds() {
            节流只是「60ms 内不重复播放」，两声音色不同、间隔极短，
            听感上仍然是同时响了一下厚音 + 一个尾巴 —— 就是「两个音效」。
            真正的解法是从源头只发一次声。 */
+      /* ★ 参数面板里的节点名称：专属的「叩」声
+         ------------------------------------------------------------
+         场景：点某个节点的名字，把它设为当前选中节点。
+         语义上介于「切换工作流」和「点普通按钮」之间 ——
+         所以要一个独立音色，既不能和 click 混，也不能和 workflow 混。
+
+         注意范围：只匹配 .node-name（名字本身），
+         不匹配整行 .workflow-node-item ——
+         后者点右侧的类型/依赖文字时行为一样，但用户认知里
+         「点名字」才是在「选中这个节点」，音效应当对应这个动作。
+
+         这里要排在下面的通用按钮判断之前，
+         否则会被当成普通 click 处理。 */
+      /* ★ 判断范围放宽到整行 .workflow-node-item
+         ------------------------------------------------------------
+         原来只匹配 .workflow-node-item .node-name（名字那个 span），
+         但 .node-name 是 flex:1 的元素，文字只占它的一部分宽度。
+         用户点在「名字文字右侧的空白处」时，e.target 其实是整行的 DIV，
+         不是 span —— 于是这条分支没命中，音效就漏了。
+
+         诊断日志证实了这一点：漏掉的点击 target 都是
+           DIV.workflow-node-item.highlight
+
+         而整行的 click 处理器（renderNodeItem 里）本来就是
+         「点这一行的任何地方都选中该节点」，所以音效跟着整行走才对。
+         这样无论点在名字上、名字后的空白、还是右侧类型文字上，都能发声。
+
+         这也顺带覆盖了另一种情况：点类型文字/依赖信息，
+         用户同样是在「选中这个节点」，给同样的反馈更一致。
+
+         ★ 但要排除行内那几个「子动作」：
+           .node-params-toggle  展开/收起参数  → 它有自己的语义，不该响 nodePick
+           这些元素在行的 click 处理器里也是单独 return 的，
+           音效要和实际行为保持一致。 */
+      if (t.closest('.workflow-node-item') && !t.closest('.node-params-toggle')) {
+        /* 临时诊断：重点看 ctxState 和 currentTime 是否在走动 */
+        if (window._DEBUG_SOUND) {
+            const _d1 = window.UiSound ? window.UiSound._debugState('nodePick') : null;
+            const _ct1 = (window.UiSound && window.UiSound._debugState) ? (function () {
+                try { return window.UiSound._debugState('nodePick').currentTime; } catch (e) { return null; }
+            })() : null;
+            console.log('[nodePick] before=', _d1);
+            const _r = window.UiSound ? window.UiSound.play('nodePick') : 'no UiSound';
+            console.log('[nodePick] result=', _r);
+            /* 500ms 后再看一次状态：若 currentTime 没变化，说明上下文没在跑 */
+            setTimeout(function () {
+                const d = window.UiSound ? window.UiSound._debugState('nodePick') : null;
+                console.log('[nodePick] +500ms =', d, '| 时间差=', _ct1 !== null && d ? (d.currentTime - _ct1) : '?');
+            }, 500);
+        } else {
+            try { if (window.UiSound) window.UiSound.play('nodePick'); } catch (e) { }
+        }
+        return;
+      }
+
       if (t.closest('.workflow-item')) return;
 
       /* ★ 所有「对比」按钮
@@ -8643,6 +8703,25 @@ function initUiSounds() {
          缩略图不排除，交给下面的通用 click 发声 ——
          双击时第一下的 click 会被 UiSound 的节流吃掉，
          第二下正好落在 zoomIn 之前，不会重复。 */
+      /* ★ 多参考图格子上的小扫帚：必须在下面那条 ref-cell 排除之前处理
+         ------------------------------------------------------------
+         8706 行会把整个 .gallery-ref-cell 内部的点击都排除掉
+         （因为点格子是「打开大图」，不需要点选音）。
+         但格子右上角那个小扫帚 .ref-cell-clear 是「清空这一格」，
+         属于删除类操作，应该响 dismiss —— 如果排在排除之后，
+         它会被一起吃掉，完全没有声音。
+
+         所以这里单独提前拦下来，并复用与单图扫帚相同的音效，
+         让「清理」这个动作在两种模式下听感一致。 */
+      if (t.closest('.ref-cell-clear')) {
+        if (window._thumbClickTimer) {
+          clearTimeout(window._thumbClickTimer);
+          window._thumbClickTimer = null;
+        }
+        try { if (window.UiSound) window.UiSound.play('dismiss'); } catch (e) { }
+        return;
+      }
+
       if (t.closest('.gallery-ref-cell, #galleryPreviewImg, #previewImage')) return;
 
       /* ★ IMG / VIDEO 的排除必须加上「不在缩略图里」这个前提
@@ -8674,10 +8753,40 @@ function initUiSounds() {
          延迟 180ms 的判定理由见图库分支注释：
          用 setTimeout 而不是立即播放，是为了让双击（打开大图，
          自带 zoomIn 音）不会叠加出「嗒 + 叮」两声。 */
-      /* 缩略图右上角的删除按钮（×）不是「选中」语义，
-         它自带 stopPropagation，但 pointerdown 阶段仍会走到这里，
-         所以必须显式跳过，否则删除时会先响一声「拈」再删除。 */
-      if (t.closest('.snap-del, .gallery-item-del')) return;
+      /* ★ 删除 / 清除类操作：pist 用专属的 dismiss 音（低沉的「噗」）
+         ------------------------------------------------------------
+         覆盖三类：
+           .snap-del            快照条右上角的 ×
+           .gallery-item-del    图库缩略图右上角的 ×
+           #galleryPreviewClearBtn  图库预览窗的扫帚（取消选中）
+
+         它们都必须在这里拦下，不能落到下面的 select 分支 ——
+         否则会先响一声「拈」（选中）再执行删除，
+         语义完全相反：一个是在挑东西，一个是把东西拿掉。
+
+         音效设计见 ui-sound.js 里 dismiss 的注释：
+         低沉气声、无音高、轻微下沉，不带任何「完成/成功」的暗示。 */
+      if (t.closest('.snap-del, .gallery-item-del, #galleryPreviewClearBtn')) {
+        /* ★ 必须先取消挂起的 select 定时器
+           ------------------------------------------------------------
+           点缩略图时会在 180ms 后播放 select（为了区分单击/双击）。
+           如果用户在这 180ms 内点了删除或扫帚，那个定时器仍然挂着，
+           于是顺序变成：
+
+             0ms    点扫帚  → dismiss（噪声）
+            ~180ms  旧定时器到期 → select（乐音 2093Hz）
+
+           听起来就是「一个噪音 + 一个乐音」两声，
+           而且第二声在第一声之后才冒出来，很难联想到是这个原因。
+
+           这里清掉它，保证一次操作只发一次声。 */
+        if (window._thumbClickTimer) {
+          clearTimeout(window._thumbClickTimer);
+          window._thumbClickTimer = null;
+        }
+        try { if (window.UiSound) window.UiSound.play('dismiss'); } catch (e) { }
+        return;
+      }
 
       if (t.closest('.gallery-item') || t.closest('.snap-item')) {
         if (window._thumbClickTimer) clearTimeout(window._thumbClickTimer);
@@ -8767,7 +8876,22 @@ function initSoundControls() {
   }
 }
 
-function appendSystemMsg(text, autoScroll = true){
+/**
+ * 追加一条系统消息。
+ *
+ * @param {string} text
+ * @param {boolean} [autoScroll=true]
+ * @param {object} [opts] { silent: true } 表示这条消息不要触发音效
+ *
+ * ★ 关于 silent 参数
+ *   ------------------------------------------------------------
+ *   大多数消息音效来自这里（按级别自动选音色），但有些操作
+ *   已经自己播了专属音效（比如扫帚播 dismiss），
+ *   如果再叠一条消息音，就会变成「噗 + 咚」两声。
+
+ *   这类情况把 silent 传 true，只显示消息、不发声。
+ */
+function appendSystemMsg(text, autoScroll = true, opts){
   const box = document.getElementById("chatBox");
   const div = document.createElement("div");
   div.className = "msg-system";
@@ -8780,6 +8904,9 @@ function appendSystemMsg(text, autoScroll = true){
   // ★ 图像模式下同步到浮动提示层
   const _lvl = _detectToastLevel(text);
   pushImageModeToast(text, _lvl);
+
+  /* 调用方明确要求静默（它已经自己播过音效） */
+  if (opts && opts.silent) return;
 
   /* ★ 消息音效
      ------------------------------------------------------------
@@ -17289,8 +17416,15 @@ function renderRefGrid(area, slotCount) {
                     if (typeof renderGallery === 'function') renderGallery();
                     if (typeof refreshGalleryPreview === 'function') refreshGalleryPreview();
                     const left = (n === 1) ? [] : getItemSlots(media);
+                    /* ★ silent: true
+                       ------------------------------------------------------------
+                       这条消息只是文字确认，音频反馈已经由 pointerdown 里的
+                       dismiss（「噗」）提供了。
+                       如果不静默，appendSystemMsg 会再按 info 级别播一声
+                       880Hz 的正弦音（听感是「咚」），叠起来就是「噗、咚」。 */
                     appendSystemMsg('🧹 已清除第 ' + n + ' 格的参考图'
-                        + (left.length ? '（该图仍占用第 ' + left.join('、') + ' 参考图）' : ''));
+                        + (left.length ? '（该图仍占用第 ' + left.join('、') + ' 参考图）' : ''),
+                        true, { silent: true });
                 }
             });
             cell.appendChild(clearBtn);
@@ -17598,7 +17732,8 @@ function refreshGalleryPreview() {
                 if (typeof updateGalleryHighlight === 'function') updateGalleryHighlight();
                 if (typeof refreshGalleryPreview === 'function') refreshGalleryPreview();
             }
-            appendSystemMsg('🧹 已取消选中（图片仍在图库中）');
+            /* 音频反馈已由 dismiss 提供，这条消息只做文字确认 */
+            appendSystemMsg('🧹 已取消选中（图片仍在图库中）', true, { silent: true });
         });
     }
 

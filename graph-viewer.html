@@ -1246,6 +1246,11 @@ body.use-home-accent button[onclick="applyToMain()"]:hover {
     </label>
 </button>
 
+<!-- ★ 界面音效：与主页共用同一套引擎（ui-sound.js），
+     保证三个编辑器的音色、音量、开关设置完全一致。
+     注意：这个文件很大，但音效只挂一层全局事件委托，不逐个绑定。 -->
+<script src="ui-sound.js"></script>
+
 <script>
 let _graphDirty = false;
 
@@ -3157,6 +3162,449 @@ window.addEventListener('beforeunload', _persistCurrentTheme);
 
 let _themeDraft = null;   // 面板内正在编辑的颜色草稿
 
+/* ============================================================
+ * ★ 背景图像（与背景色互斥）
+ * ------------------------------------------------------------
+ *  设计：背景色和背景图是二选一的关系，不是叠加。
+ *     · 有背景图  → 画布不填充背景色，直接显示图片
+ *     · 无背景图  → 按原来的方式填充背景色
+ *
+ *  为什么互斥而不是叠加：
+ *    叠加就得引入「遮罩透明度」，用户还要调两层参数才能看清节点。
+ *    互斥后逻辑简单 —— 要么纯色，要么图片，用户自己把图片做好。
+ *    这也符合用户的设计意图：让用户自己编辑喜欢的背景图效果。
+ *
+ *  存储：
+ *    图片以 DataURL 存 localStorage 会很快超限（5MB），
+ *    转成 blob 存 IndexedDB，这里只存一个标记。
+ *    但为简化实现、避免 IndexedDB 的异步时序问题，
+ *    仍然用 DataURL —— 前提是【压缩后再存】：
+ *      最长边限制 2560px、JPEG 质量 0.82，
+ *      一张典型图片压缩后约 300~800KB，localStorage 放得下。
+ * ============================================================ */
+/* ============================================================
+ * ★ 背景图像（与背景色互斥）
+ * ------------------------------------------------------------
+ *  设计：背景色和背景图是二选一，不是叠加。
+ *
+ *  ★ 存储策略：localStorage 只存【一个标记】，图片本体留在磁盘
+ *  ------------------------------------------------------------------
+ *  localStorage 是稀缺资源（5MB），而且要留给工作流数据用，
+ *  绝不能用来塞图片。
+ *
+ *  但浏览器的安全规则禁止网页读取本地文件的真实路径
+ *  （file input 只能拿到 C:\fakepath\xxx 这种假路径），
+ *  所以「记录路径、下次按路径读取」这条路走不通。
+ *
+ *  改用 File System Access API：
+ *    showOpenFilePicker() 拿到 FileSystemFileHandle，
+ *    它是对【那个磁盘文件】的引用，不是拷贝。
+ *    handle 存进 IndexedDB（localStorage 存不了对象），
+ *    localStorage 里只留一个 '1' 表示「有背景图」。
+ *
+ *  这样一来：
+ *    · localStorage 占用 ≈ 0
+ *    · 图片改了 → 下次读到的就是新版（引用而非快照）
+ *    · 文件被删/移动 → handle.getFile() 抛异常 → 正好用来提示用户
+ *
+ *  浏览器支持：Chrome / Edge 86+。不支持的浏览器会给出明确提示，
+ *  不影响其他功能。
+ * ============================================================ */
+const GRAPH_BG_IMAGE_KEY = 'graph_bg_image_v2';   // localStorage 里只放 '1'
+const BG_IDB_NAME = 'bluebox_graph_bg';
+const BG_IDB_STORE = 'handles';
+const BG_HANDLE_ID = 'main';                       // 主背景图的 handle 键
+
+let _graphBgImage = null;        // 已解码的 HTMLImageElement（或 null）
+let _graphBgHandle = null;       // 当前的 FileSystemFileHandle
+let _graphBgFileName = '';       // 文件名，用于提示
+
+/* ============================================================
+ * ★ 背景图遮罩
+ * ------------------------------------------------------------
+ *  背景图往往太亮或太花，节点文字会看不清。
+ *  这里用一层半透明色块盖在背景图上、节点之下：
+ *
+ *      背景图 → 遮罩色块 → 网格 → 组/连线/节点
+ *
+ *  opacity 是遮罩的不透明度：
+ *    0    = 不遮罩（原图直出）
+ *    0.6  = 默认，压暗明显但还看得见图
+ *    1    = 完全遮住，等同于右侧填的那个颜色
+ *
+ *  保存到 localStorage（只两个数字 + 一个颜色，几十字节）。
+ * ============================================================ */
+const BG_MASK_KEY = 'graph_bg_mask';
+let _bgMaskOpacity = 0.55;          // 0~1
+let _bgMaskColor = '#000000';       // 遮罩颜色
+
+/** 从 localStorage 恢复遮罩设置 */
+function _loadBgMaskSetting() {
+    try {
+        const raw = localStorage.getItem(BG_MASK_KEY);
+        if (!raw) return;
+        const o = JSON.parse(raw);
+        if (typeof o.opacity === 'number' && isFinite(o.opacity)) {
+            _bgMaskOpacity = Math.max(0, Math.min(1, o.opacity));
+        }
+        if (typeof o.color === 'string' && /^#[0-9a-f]{6}$/i.test(o.color)) {
+            _bgMaskColor = o.color;
+        }
+    } catch (e) { }
+}
+
+/** 保存遮罩设置 */
+function _saveBgMaskSetting() {
+    try {
+        localStorage.setItem(BG_MASK_KEY, JSON.stringify({
+            opacity: _bgMaskOpacity,
+            color: _bgMaskColor
+        }));
+    } catch (e) { }
+}
+
+/**
+ * 修改遮罩不透明度并立即重绘。
+ * @param {number} v 0~1
+ */
+function setBgMaskOpacity(v) {
+    _bgMaskOpacity = Math.max(0, Math.min(1, Number(v) || 0));
+    _saveBgMaskSetting();
+    try { render(); } catch (e) { }
+}
+
+/**
+ * 修改遮罩颜色并立即重绘。
+ * @param {string} hex #rrggbb
+ */
+function setBgMaskColor(hex) {
+    if (!/^#[0-9a-f]{6}$/i.test(hex)) return;
+    _bgMaskColor = hex;
+    _saveBgMaskSetting();
+    try { render(); } catch (e) { }
+}
+
+/** File System Access API 是否可用 */
+function _hasFileSystemAccess() {
+    return typeof window.showOpenFilePicker === 'function';
+}
+
+/* ---------- IndexedDB：只用来存 handle ---------- */
+
+function _openBgDb() {
+    return new Promise(function (resolve, reject) {
+        if (!window.indexedDB) { reject(new Error('浏览器不支持 IndexedDB')); return; }
+        const req = indexedDB.open(BG_IDB_NAME, 1);
+        req.onupgradeneeded = function () {
+            const db = req.result;
+            if (!db.objectStoreNames.contains(BG_IDB_STORE)) {
+                db.createObjectStore(BG_IDB_STORE);
+            }
+        };
+        req.onsuccess = function () { resolve(req.result); };
+        req.onerror = function () { reject(req.error || new Error('IndexedDB 打开失败')); };
+    });
+}
+
+function _idbSet(id, value) {
+    return _openBgDb().then(function (db) {
+        return new Promise(function (resolve, reject) {
+            const tx = db.transaction(BG_IDB_STORE, 'readwrite');
+            tx.objectStore(BG_IDB_STORE).put(value, id);
+            tx.oncomplete = function () { db.close(); resolve(); };
+            tx.onerror = function () { db.close(); reject(tx.error); };
+        });
+    });
+}
+
+function _idbGet(id) {
+    return _openBgDb().then(function (db) {
+        return new Promise(function (resolve, reject) {
+            const tx = db.transaction(BG_IDB_STORE, 'readonly');
+            const r = tx.objectStore(BG_IDB_STORE).get(id);
+            r.onsuccess = function () { db.close(); resolve(r.result || null); };
+            r.onerror = function () { db.close(); reject(r.error); };
+        });
+    });
+}
+
+function _idbDel(id) {
+    return _openBgDb().then(function (db) {
+        return new Promise(function (resolve, reject) {
+            const tx = db.transaction(BG_IDB_STORE, 'readwrite');
+            tx.objectStore(BG_IDB_STORE).delete(id);
+            tx.oncomplete = function () { db.close(); resolve(); };
+            tx.onerror = function () { db.close(); reject(tx.error); };
+        });
+    });
+}
+
+/** 是否正在使用背景图（有图 = 用图，无图 = 用色） */
+function hasBgImage() {
+    return !!(_graphBgImage && _graphBgImage.complete && _graphBgImage.naturalWidth > 0);
+}
+
+/** 当前背景图文件名（无则空串） */
+function getBgImageName() {
+    return _graphBgFileName || '';
+}
+
+/* ---------- 从 handle 读取并显示 ---------- */
+
+/**
+ * 用 handle 读文件 → 解码成 Image → 触发重绘。
+ * @returns {Promise<boolean>} 成功返回 true
+ */
+function _loadBgFromHandle(handle) {
+    return handle.getFile().then(function (file) {
+        return new Promise(function (resolve, reject) {
+            const url = URL.createObjectURL(file);
+            const img = new Image();
+            img.onload = function () {
+                _graphBgImage = img;
+                _graphBgHandle = handle;
+                _graphBgFileName = file.name || '';
+                resolve(true);
+                /* 注意：这里不 revoke。img.src 是 blob URL，
+                   一旦 revoke 已解码的图在某些浏览器上会失效。
+                   blob 由浏览器在页面关闭时自动回收。 */
+            };
+            img.onerror = function () {
+                URL.revokeObjectURL(url);
+                reject(new Error('图片解码失败'));
+            };
+            img.src = url;
+        });
+    });
+}
+
+/**
+ * 选择背景图。
+ * 走 showOpenFilePicker 拿 handle，localStorage 只记一个标记。
+ */
+function pickBgImage() {
+    if (!_hasFileSystemAccess()) {
+        alert('当前浏览器不支持选择本地图片作为背景。\n\n'
+            + '这个功能需要 File System Access API，请使用 Chrome 或 Edge 86 及以上版本。');
+        return;
+    }
+
+    /* 弹框前把面板变淡，把视线引向屏幕中央的系统文件选择框 */
+    _dimThemePanel(true);
+
+    /* 用 finally 保证：成功、取消、报错，任何一条路径都会恢复面板。
+       否则用户按 Esc 取消后，面板会一直停在半透明状态。 */
+    let _pickerPromise;
+    try {
+        _pickerPromise = window.showOpenFilePicker({
+            types: [{
+                description: '图片',
+                accept: { 'image/*': ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.avif'] }
+            }],
+            multiple: false
+        });
+    } catch (err) {
+        _dimThemePanel(false);
+        alert('打开文件选择框失败：' + (err && err.message ? err.message : '未知错误'));
+        return;
+    }
+
+    _pickerPromise.then(function (handles) {
+        const handle = handles && handles[0];
+        if (!handle) return;
+
+        return _loadBgFromHandle(handle).then(function () {
+            /* handle 存 IndexedDB；localStorage 只写 '1' */
+            return _idbSet(BG_HANDLE_ID, handle).then(function () {
+                try { localStorage.setItem(GRAPH_BG_IMAGE_KEY, '1'); } catch (e) { }
+                try { render(); } catch (e) { }
+                try { refreshThemePanel(); } catch (e) { }
+            });
+        });
+    }).catch(function (err) {
+        /* 用户取消选择不算错误，静默处理 */
+        if (err && err.name === 'AbortError') return;
+        alert('选择背景图失败：' + (err && err.message ? err.message : '未知错误'));
+    }).then(function () {
+        /* 无论上面走哪条分支，最后都恢复面板 */
+        _dimThemePanel(false);
+    });
+}
+
+/**
+ * 清除背景图，回到纯色背景。
+ * 同时删掉 IndexedDB 里的 handle 和 localStorage 标记。
+ */
+function clearBgImage() {
+    _graphBgImage = null;
+    _graphBgHandle = null;
+    _graphBgFileName = '';
+    try { localStorage.removeItem(GRAPH_BG_IMAGE_KEY); } catch (e) { }
+    _idbDel(BG_HANDLE_ID).catch(function () { /* 删不掉也不影响使用 */ });
+    try { render(); } catch (e) { }
+    try { refreshThemePanel(); } catch (e) { }
+}
+
+/**
+ * 启动时恢复背景图。
+ *
+ * 失败处理是这里的重点：
+ *   文件被删除 / 移动 / 改名 → handle.getFile() 抛 NotFoundError
+ *   此时要【明确告诉用户】而不是默默变成纯色，
+ *   否则用户会以为设置丢了。
+ */
+function restoreBgImage() {
+    let flag = null;
+    try { flag = localStorage.getItem(GRAPH_BG_IMAGE_KEY); } catch (e) { }
+    if (!flag) return;
+
+    if (!_hasFileSystemAccess()) {
+        /* 换到不支持的浏览器：标记还在但读不了，保持静默，
+           等用户用回支持的浏览器就恢复 */
+        return;
+    }
+
+    _idbGet(BG_HANDLE_ID).then(function (handle) {
+        if (!handle) {
+            /* 标记在但 handle 没了（清过站点数据）→ 清掉标记 */
+            try { localStorage.removeItem(GRAPH_BG_IMAGE_KEY); } catch (e) { }
+            return;
+        }
+
+        /* ★ 权限检查
+           浏览器重启后 handle 的读取权限会失效，需要重新向用户申请。
+           queryPermission 为 'granted' 才可直接读；
+           否则要调用 requestPermission —— 但那必须由用户手势触发，
+           启动时自动弹权限框会被浏览器拦截。
+           所以这里只判断：有权限就直接加载，没权限就等用户点一下面板。 */
+        const perm = handle.queryPermission
+            ? handle.queryPermission({ mode: 'read' })
+            : Promise.resolve('granted');
+
+        return perm.then(function (state) {
+            if (state === 'granted') {
+                return _loadBgFromHandle(handle).then(function () {
+                    requestAnimationFrame(function () {
+                        try { render(); } catch (e) { }
+                    });
+                }).catch(function () {
+                    /* 文件读不出来 = 被删/移动/改名 */
+                    _onBgFileLost();
+                });
+            }
+            /* 权限未授予：记住 handle，等用户打开主题面板时再申请 */
+            _graphBgHandle = handle;
+            _graphBgFileName = handle.name || '';
+        });
+    }).catch(function () {
+        /* IndexedDB 不可用（隐私模式等）：静默降级为纯色 */
+    });
+}
+
+/** 背景图文件丢失时的统一处理 */
+function _onBgFileLost() {
+    const name = _graphBgFileName || (_graphBgHandle && _graphBgHandle.name) || '背景图';
+    _graphBgImage = null;
+    _graphBgFileName = '';
+    try {
+        alert('背景图文件已丢失\n\n'
+            + '「' + name + '」可能已被删除、移动或重命名。\n'
+            + '画布已临时恢复为纯色背景。\n\n'
+            + '如需继续使用背景图，请在主题设置里重新选择一张。');
+    } catch (e) { }
+    try { render(); } catch (e) { }
+    try { refreshThemePanel(); } catch (e) { }
+}
+
+/**
+ * 在用户手势中申请读取权限并重新加载。
+ * 由主题面板的「重新授权」按钮触发。
+ */
+/* ============================================================
+ * ★ 主题面板淡化
+ * ------------------------------------------------------------
+ *  为什么需要它
+ *  ------------------------------------------------------------------
+ *  选背景图时会弹出【系统文件选择框】。这个框的位置和样式
+ *  完全由浏览器/操作系统控制，网页没法把它挪到主题面板旁边 ——
+ *  这是浏览器的安全限制，任何前端代码都绕不过。
+ *
+ *  真正的问题是视线：用户点按钮时眼睛盯着右上角的面板，
+ *  系统框却出现在屏幕中央，很容易「没注意到」。
+ *
+ *  对策：点击的瞬间把面板降到很淡（保留轮廓，避免闪烁消失），
+ *  视线自然被屏幕中央那个新出现的框吸引；
+ *  选择结束（成功/取消/失败）后恢复。
+ *
+ *  为什么用 opacity 而不是 display:none：
+ *    display:none 会让面板瞬间消失，用户会以为「面板关掉了」；
+ *    opacity 只是变淡，仍能看到轮廓，心理上知道它还在那儿。
+ * ============================================================ */
+function _dimThemePanel(on) {
+    const box = document.querySelector('#themeSettingsOverlay > div');
+    if (!box) return;
+    if (!box.style.transition) {
+        box.style.transition = 'opacity 0.18s ease';
+    }
+    box.style.opacity = on ? '0.22' : '1';
+    /* 淡化时不让它接收点击，避免误触 */
+    box.style.pointerEvents = on ? 'none' : 'auto';
+}
+
+function reauthorizeBgImage() {
+    if (!_graphBgHandle) { pickBgImage(); return; }
+
+    /* 权限确认框同样出现在屏幕上方，先把面板变淡 */
+    _dimThemePanel(true);
+
+    const req = _graphBgHandle.requestPermission
+        ? _graphBgHandle.requestPermission({ mode: 'read' })
+        : Promise.resolve('granted');
+
+    req.then(function (state) {
+        if (state !== 'granted') {
+            _dimThemePanel(false);
+            alert('未获得读取权限，背景图暂时无法显示。\n可以重新选择一张图片。');
+            return;
+        }
+        return _loadBgFromHandle(_graphBgHandle).then(function () {
+            _dimThemePanel(false);
+            try { render(); } catch (e) { }
+            try { refreshThemePanel(); } catch (e) { }
+        }).catch(function () {
+            _dimThemePanel(false);
+            _onBgFileLost();
+        });
+    }).catch(function (err) {
+        _dimThemePanel(false);
+        alert('申请权限失败：' + (err && err.message ? err.message : '未知错误'));
+    });
+}
+
+/* ★ 清理旧版残留
+   ------------------------------------------------------------
+   早期版本把整张图片以 DataURL 存进 localStorage 的
+   'graph_bg_image'（旧的键名）。一张图可能有几百 KB 到几 MB，
+   正是用户担心的「占着工作流的空间」。
+
+   新版本改用新的键名 'graph_bg_image_v2'（只存 '1'），
+   所以旧键可以安全删除 —— 不删的话它会一直占着配额。 */
+(function cleanupLegacyBgStorage() {
+    try {
+        const legacy = localStorage.getItem('graph_bg_image');
+        if (legacy && legacy.indexOf('data:image/') === 0) {
+            localStorage.removeItem('graph_bg_image');
+            console.info('[背景图] 已清理旧版 DataURL 缓存，释放 localStorage 空间');
+        }
+    } catch (e) { }
+})();
+
+/* 启动时尝试恢复（异步，不阻塞页面） */
+restoreBgImage();
+
+/* 遮罩设置必须在首次 render 之前恢复，否则会先闪一下无遮罩的背景 */
+_loadBgMaskSetting();
+
 /** 打开面板 */
 function openThemeSettings() {
     closeThemeSettings();
@@ -3249,15 +3697,49 @@ function buildThemePanelHtml() {
     const glassText = _canvasDark ? '#e8e8ea' : '#1f2328';
     const glassBorder = _canvasDark ? 'rgba(255,255,255,0.14)' : 'rgba(0,0,0,0.12)';
     const d = _themeDraft;
-    const row = function (label, key) {
-        return '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;">' +
-            '<span style="opacity:0.85">' + label + '</span>' +
+
+    /* 当前是否在用背景图（决定「背景色」那一行显示成可编辑还是置灰） */
+    const _bgReadyForPanel = hasBgImage();
+    /* 有句柄但图没加载出来（权限失效 / 文件丢失）：
+       此时应该显示「重新授权」而不是普通的选择按钮 */
+    const _bgHandleForPanel = !_bgReadyForPanel && !!_graphBgHandle;
+    /**
+     * 一行「标签 + 取色器」。
+     *
+     * @param {string} label      显示名
+     * @param {string} key        草稿里的字段名
+     * @param {object} [opt]      { disabled, reason }
+     *        disabled=true 时取色器变灰不可点，
+     *        点击整行会提示 reason（说明为什么不能用）。
+     *
+     * ★ 为什么禁用后仍要在外层挂点击提示
+     *   <input type="color" disabled> 会把点击事件整个吞掉，
+     *   用户点了毫无反应，只会觉得「坏了」。
+     *   所以不用原生 disabled，而是：
+     *     · 给 input 加 pointer-events:none，让点击穿透到父容器
+     *     · 父容器监听点击，弹出原因提示
+     *   这样既能阻止调色盘弹出，又能解释清楚为什么不能点。
+     */
+    const row = function (label, key, opt) {
+        opt = opt || {};
+        const dis = !!opt.disabled;
+        const reason = opt.reason || '';
+
+        return '<div class="theme-row' + (dis ? ' theme-row-disabled' : '') + '"' +
+            ' data-key="' + key + '"' +
+            (dis ? ' data-reason="' + String(reason).replace(/"/g, '&quot;') + '"' : '') +
+            ' style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;' +
+            (dis ? 'opacity:0.45;cursor:not-allowed;' : '') + '">' +
+            '<span' + (dis ? '' : ' style="opacity:0.85"') + '>' + label + '</span>' +
             '<div style="display:flex;align-items:center;gap:8px;">' +
-            '<span id="themeVal_' + key + '" style="font-family:monospace;font-size:11px;opacity:0.6;min-width:64px;text-align:right">' +
+            '<span id="themeVal_' + key + '" style="font-family:monospace;font-size:11px;' +
+            (dis ? 'opacity:0.6;' : 'opacity:0.6;') + 'min-width:64px;text-align:right">' +
             d[key] + '</span>' +
             '<input type="color" id="themeInput_' + key + '" value="' + toHex(parseColor(d[key])) + '" ' +
+            /* 禁用时 pointer-events:none，让点击落到父容器上触发提示 */
             'style="width:42px;height:28px;border:1px solid ' + cssVar('--border-soft', 'rgba(255,255,255,0.12)') +
-            ';border-radius:6px;background:transparent;cursor:pointer;padding:2px;">' +
+            ';border-radius:6px;background:transparent;cursor:' + (dis ? 'not-allowed' : 'pointer') + ';padding:2px;' +
+            (dis ? 'pointer-events:none;filter:grayscale(1);' : '') + '">' +
             '</div></div>';
     };
 
@@ -3296,14 +3778,137 @@ function buildThemePanelHtml() {
 
     /* 颜色选择 */
     html += '<div style="font-size:11px;opacity:0.5;margin-bottom:10px;">颜色</div>';
-    html += row('背景色', 'bgCanvas');
-    html += row('节点色', 'bgNode');
-    html += row('参数色', 'bgParam');
+
+    /* ★ 背景色 / 背景图像：互斥二选一
+       ------------------------------------------------------------
+       用背景图时，背景色那一行置灰并标注「已改用背景图」，
+       让人一眼明白现在是哪种模式，避免「我调了背景色怎么没反应」。
+
+       按钮不做成开关，而是「选择图片 / 清除」两步操作 ——
+       用户点一下选图就立刻生效，不需要再点「应用」。 */
+    /* ★ 区块顺序（从上到下）
+       ------------------------------------------------------------
+       背景色 → 背景图片 → 图片遮罩 → 节点色 → 参数色
+
+       为什么背景色在上、背景图在下：
+         两者是互斥的两种模式（有图就不显示背景色），
+         先给出「背景色」这一项，紧接着是「或者用一张图片」，
+         符合「二选一」的阅读顺序。
+
+       为什么遮罩紧跟在图片之后：
+         遮罩只对图片生效，放在一起才能让人一眼明白
+         「这个滑块是给上面那张图用的」。 */
+    const _bgName = getBgImageName();
+
+    if (_bgReadyForPanel) {
+        /* 已用背景图：背景色那一行置灰，标出当前用的是图 */
+        html += '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;opacity:0.45;">' +
+            '<span>背景色</span>' +
+            '<span style="font-size:10.5px;">已改用背景图</span>' +
+            '</div>';
+    } else {
+        html += row('背景色', 'bgCanvas');
+    }
+
+    /* ---- 背景图片区 ---- */
+    if (_bgReadyForPanel) {
+        if (_bgName) {
+            html += '<div style="font-size:10.5px;opacity:0.6;margin:-4px 0 8px 0;line-height:1.6;' +
+                'word-break:break-all;font-family:monospace;" title="' + String(_bgName).replace(/"/g, '&quot;') + '">📄 ' +
+                _bgName + '</div>';
+        }
+        html += '<div style="display:flex;gap:8px;margin-bottom:10px;">';
+        html += '<button data-action="pick-bg-image" style="flex:1;padding:8px 10px;font-size:12px;font-weight:600;' +
+            'border-radius:8px;cursor:pointer;font-family:inherit;' +
+            'background:' + cssVar('--accent', '#4da6ff') + ';color:#fff;border:1px solid transparent;">更换图片…</button>';
+        html += '<button data-action="clear-bg-image" style="flex:1;padding:8px 10px;font-size:12px;font-weight:600;' +
+            'border-radius:8px;cursor:pointer;font-family:inherit;' +
+            'background:' + cssVar('--toolbar-btn-bg', 'rgba(255,255,255,0.08)') + ';color:' + glassText + ';' +
+            'border:1px solid ' + glassBorder + ';">改回纯色</button>';
+        html += '</div>';
+
+        /* ★ 图片遮罩：滑块 + 取色器
+           ------------------------------------------------------------
+           滑块控制不透明度（0 = 原图直出，1 = 完全遮住），
+           取色器决定遮罩颜色。
+
+           两个控件用同一行显示，中间用竖线分隔 ——
+           遮罩强度和颜色是一组的两个参数，放一起才像「一个设置」。
+
+           数值是实时更新的：拖动滑块就能看到画布变化，
+           不需要点「应用」（render 在 setBgMaskOpacity 内部触发）。 */
+        html += '<div style="margin-bottom:14px;">';
+        html += '<div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;">';
+        html += '<span style="font-size:12px;opacity:0.85;flex-shrink:0;">图片遮罩</span>';
+        html += '<input type="range" id="themeBgMaskRange" min="0" max="100" step="1" ' +
+            'value="' + Math.round(_bgMaskOpacity * 100) + '" ' +
+            'style="flex:1;min-width:0;cursor:pointer;accent-color:' + cssVar('--accent', '#4da6ff') + ';">';
+        html += '<span id="themeBgMaskVal" style="font-size:11px;opacity:0.65;min-width:34px;text-align:right;font-family:monospace;">' +
+            Math.round(_bgMaskOpacity * 100) + '%</span>';
+        html += '<input type="color" id="themeBgMaskColor" value="' + _bgMaskColor + '" ' +
+            'title="遮罩颜色" ' +
+            'style="width:34px;height:24px;border:1px solid ' + glassBorder + ';' +
+            'border-radius:6px;background:transparent;cursor:pointer;padding:1px;flex-shrink:0;">';
+        html += '</div>';
+        html += '<div style="font-size:10.5px;opacity:0.5;line-height:1.6;">' +
+            '给背景图压一层色块，让节点文字更清楚。0% = 不遮罩。</div>';
+        html += '</div>';
+    } else if (_bgHandleForPanel) {
+        /* 有句柄但读不到（权限失效或文件丢失） */
+        html += '<div style="font-size:10.5px;opacity:0.75;margin-bottom:10px;line-height:1.6;' +
+            'padding:8px 10px;border-radius:6px;background:rgba(255,193,7,0.12);border:1px solid rgba(255,193,7,0.3);">' +
+            '⚠️ 背景图「' + (_graphBgFileName || '未知文件') + '」暂时不可用，可能是需要重新授权或文件已被移动。</div>';
+        html += '<div style="display:flex;gap:8px;margin-bottom:14px;">';
+        html += '<button data-action="reauth-bg" style="flex:1;padding:8px 10px;font-size:12px;font-weight:600;' +
+            'border-radius:8px;cursor:pointer;font-family:inherit;' +
+            'background:' + cssVar('--accent', '#4da6ff') + ';color:#fff;border:1px solid transparent;">重新授权背景图</button>';
+        html += '<button data-action="pick-bg-image" style="flex:1;padding:8px 10px;font-size:12px;font-weight:600;' +
+            'border-radius:8px;cursor:pointer;font-family:inherit;' +
+            'background:' + cssVar('--toolbar-btn-bg', 'rgba(255,255,255,0.08)') + ';color:' + glassText + ';' +
+            'border:1px solid ' + glassBorder + ';">重新选择</button>';
+        html += '</div>';
+    } else {
+        html += '<div style="margin:-4px 0 14px 0;">';
+        html += '<button data-action="pick-bg-image" style="width:100%;padding:8px 10px;font-size:12px;font-weight:600;' +
+            'border-radius:8px;cursor:pointer;font-family:inherit;' +
+            'background:' + cssVar('--toolbar-btn-bg', 'rgba(255,255,255,0.08)') + ';color:' + glassText + ';' +
+            'border:1px solid ' + glassBorder + ';">选择背景图文件…</button>';
+        html += '<div style="font-size:10.5px;opacity:0.55;margin-top:6px;line-height:1.65;">' +
+            '点击后会弹出<b>系统文件选择框</b>（出现在屏幕中央），选一张图片即可。' +
+            '<br>图片本体保留在原位置，不占用浏览器存储空间。</div>';
+        html += '</div>';
+    }
+
+    /* ★ 节点色 / 参数色 的可用性
+       ------------------------------------------------------------
+       两个联动开关会让对应的颜色不再由用户手动决定：
+         · 勾选「使用主页风格」         → 节点色、参数色都由主页卡片色派生
+         · 勾选「参数色自动跟随节点色」 → 参数色由节点色派生
+
+       所以：
+         节点色：仅在「使用主页风格」时禁用
+         参数色：任一开关勾选时都禁用（两个开关都会覆盖它）
+
+       禁用时给出具体原因，而不是笼统的「不可用」——
+       用户需要知道是哪个开关在起作用、要去哪里关掉它。 */
+    const _nodeDisabled = !!d.useHomeStyle;
+    const _paramDisabled = !!d.useHomeStyle || !!d.paramFollowsNode;
+
+    const _nodeReason = '已勾选「使用主页风格」，节点色由主页卡片色自动推导。\n如需手动调色，请先取消该勾选。';
+    const _paramReason = d.useHomeStyle
+        ? '已勾选「使用主页风格」，参数色会跟随节点色一并由主页卡片色推导。\n如需手动调色，请先取消该勾选。'
+        : '已勾选「参数色自动跟随节点色」，参数色不需要单独设置。\n如需手动调色，请先取消该勾选。';
+
+    html += row('节点色', 'bgNode', { disabled: _nodeDisabled, reason: _nodeReason });
+    html += row('参数色', 'bgParam', { disabled: _paramDisabled, reason: _paramReason });
 
     /* ★ 进度色（执行中节点的高亮色）
        与主页共用同一套语义；勾选「使用主页风格」时跟随主页设置。 */
     html += '<div style="font-size:11px;opacity:0.5;margin:14px 0 10px;">执行进度</div>';
-    html += row('进度色', 'progressColor');
+    html += row('进度色', 'progressColor', {
+        disabled: !!d.useHomeStyle,
+        reason: '已勾选「使用主页风格」，进度色与主页共用同一设置。\n如需单独调整，请先取消该勾选。'
+    });
     html += '<div style="font-size:10.5px;opacity:0.5;margin:-4px 0 10px 0;line-height:1.6;">' +
         '数据流经过的节点会用这个颜色高亮。默认 ' + DEFAULT_PROGRESS_COLOR + '（橙色）。' +
         (d.useHomeStyle ? '<br>当前勾选了「使用主页风格」，进度色也会跟随主页设置。' : '') +
@@ -3334,10 +3939,14 @@ function buildThemePanelHtml() {
 
     /* 预设 */
     html += '<div style="font-size:11px;opacity:0.5;margin-bottom:10px;">预设主题</div>';
-    html += '<div style="display:flex;gap:8px;margin-bottom:18px;">';
+    html += '<div style="display:flex;gap:8px;margin-bottom:6px;">';
     html += pbtn('默认灰', 'preset-gray', false);
     html += pbtn('默认白', 'preset-white', false);
     html += '</div>';
+    /* 预设会清掉背景图，这一点要提前说明——
+       否则用户点完发现自己设的背景图没了，会以为操作失误。 */
+    html += '<div style="font-size:10.5px;opacity:0.45;margin-bottom:18px;line-height:1.5;">' +
+        '预设为完整纯色方案' + (_bgReadyForPanel ? '，点击后会移除背景图' : '') + '</div>';
 
     /* 自定义槽位 */
     html += '<div style="font-size:11px;opacity:0.5;margin-bottom:10px;">自定义主题</div>';
@@ -3345,8 +3954,13 @@ function buildThemePanelHtml() {
     for (let i = 1; i <= 2; i++) {
         const s = slots['slot' + i];
         const hasSlot = !!s;
+        /* 该槽位是否存了背景图（用于在「启用」按钮上加标记） */
+        const slotHasBg = !!(s && s.hasBgImage);
+
         html += '<div style="display:flex;align-items:center;gap:6px;margin-bottom:8px;">';
-        html += '<span style="min-width:44px;opacity:0.75">主题' + i + '</span>';
+        html += '<span style="min-width:44px;opacity:0.75;white-space:nowrap;">主题' + i +
+            (slotHasBg ? '<span title="该主题包含背景图" style="opacity:0.7;font-size:10px;"> 🖼</span>' : '') +
+            '</span>';
         html += '<button data-action="save' + i + '" style="flex:1;padding:7px 8px;font-size:12px;border-radius:7px;cursor:pointer;font-family:inherit;' +
             'background:' + cssVar('--toolbar-btn-bg', 'rgba(255,255,255,0.08)') + ';color:inherit;' +
             'border:1px solid ' + cssVar('--border-soft', 'rgba(255,255,255,0.12)') + ';">保存</button>';
@@ -3354,7 +3968,9 @@ function buildThemePanelHtml() {
             'style="flex:1;padding:7px 8px;font-size:12px;border-radius:7px;cursor:' + (hasSlot ? 'pointer' : 'not-allowed') + ';font-family:inherit;' +
             'background:' + cssVar('--toolbar-btn-bg', 'rgba(255,255,255,0.08)') + ';color:inherit;' +
             'border:1px solid ' + cssVar('--border-soft', 'rgba(255,255,255,0.12)') + ';' +
-            'opacity:' + (hasSlot ? '1' : '0.4') + ';">' + (hasSlot ? '启用' : '空') + '</button>';
+            'opacity:' + (hasSlot ? '1' : '0.4') + ';"' +
+            (slotHasBg ? ' title="该主题包含背景图，启用时会一并恢复"' : '') + '>' +
+            (hasSlot ? '启用' : '空') + '</button>';
         html += '<button data-action="del' + i + '" ' + (hasSlot ? '' : 'disabled ') +
             'style="width:30px;padding:7px 0;font-size:12px;border-radius:7px;cursor:' + (hasSlot ? 'pointer' : 'not-allowed') + ';font-family:inherit;' +
             'background:transparent;color:inherit;border:1px solid ' + cssVar('--border-soft', 'rgba(255,255,255,0.12)') + ';' +
@@ -3374,6 +3990,46 @@ function buildThemePanelHtml() {
 function bindThemePanelEvents() {
     const box = document.querySelector('#themeSettingsOverlay > div');
     if (!box) return;
+
+    /* ★ 图片遮罩：滑块 + 取色器
+       ------------------------------------------------------------
+       滑块用 input 事件（拖动过程中实时预览），
+       取色器也用 input（Chrome 下拖动取色即触发）。
+
+       两者都走 requestAnimationFrame 合并重绘 ——
+       与上面的取色器一致，避免拖动时每次都全量重绘造成卡顿。 */
+    (function bindBgMaskControls() {
+        const rangeEl = document.getElementById('themeBgMaskRange');
+        const valEl = document.getElementById('themeBgMaskVal');
+        const colorEl = document.getElementById('themeBgMaskColor');
+
+        if (rangeEl) {
+            rangeEl.addEventListener('input', function () {
+                const v = Math.max(0, Math.min(100, parseInt(rangeEl.value, 10) || 0));
+                _bgMaskOpacity = v / 100;
+                if (valEl) valEl.textContent = v + '%';
+                _saveBgMaskSetting();
+                if (_livePreviewRaf) cancelAnimationFrame(_livePreviewRaf);
+                _livePreviewRaf = requestAnimationFrame(function () {
+                    _livePreviewRaf = 0;
+                    try { render(); } catch (e) { }
+                });
+            });
+        }
+
+        if (colorEl) {
+            colorEl.addEventListener('input', function () {
+                if (!/^#[0-9a-f]{6}$/i.test(colorEl.value)) return;
+                _bgMaskColor = colorEl.value;
+                _saveBgMaskSetting();
+                if (_livePreviewRaf) cancelAnimationFrame(_livePreviewRaf);
+                _livePreviewRaf = requestAnimationFrame(function () {
+                    _livePreviewRaf = 0;
+                    try { render(); } catch (e) { }
+                });
+            });
+        }
+    })();
 
     /* 取色器 */
     ['bgCanvas', 'bgNode', 'bgParam', 'progressColor'].forEach(function (key) {
@@ -3465,6 +4121,30 @@ function bindThemePanelEvents() {
             handleThemeAction(btn.dataset.action);
         });
     });
+
+    /* ★ 被禁用的调色盘行：点击时说明原因
+       ------------------------------------------------------------
+       这些行的取色器设了 pointer-events:none，点击会穿透到行容器，
+       所以监听行容器就能接到点击。
+
+       为什么不直接用 <input disabled>：
+         disabled 的元素会把点击整个吞掉，连父容器都收不到事件，
+         用户点了毫无反应，只会以为界面坏了。
+         现在这样既能阻止调色盘弹出，又能给出明确解释。
+
+       提示方式：用 alert 而不是 showToast ——
+         面板本身是浮层，toast 可能被它盖住或位置错乱，
+         而这里需要用户明确读完整段说明（含「去哪里关掉开关」）。 */
+    box.querySelectorAll('.theme-row-disabled').forEach(function (rowEl) {
+        rowEl.addEventListener('click', function (e) {
+            e.preventDefault();
+            e.stopPropagation();
+            const reason = rowEl.getAttribute('data-reason');
+            if (reason) alert(reason);
+        });
+        /* 光标反馈：让人在点之前就知道这里不可用 */
+        rowEl.style.cursor = 'not-allowed';
+    });
 }
 
 /** 面板内实时预览 */
@@ -3531,6 +4211,24 @@ function refreshThemePanel() {
 function handleThemeAction(action) {
     if (action === 'close') { closeThemeSettings(); return; }
 
+    /* ★ 背景图像：选图 / 清除
+       ------------------------------------------------------------
+       选图后 applyBgImage 会重新 render() 并 refreshThemePanel()，
+       面板会自动切换成「已改用背景图」的形态，不需要手动刷新。 */
+    if (action === 'pick-bg-image') {
+        pickBgImage();
+        return;
+    }
+    if (action === 'clear-bg-image') {
+        clearBgImage();
+        return;
+    }
+    /* 重新申请读取权限（浏览器重启后 handle 权限会失效） */
+    if (action === 'reauth-bg') {
+        reauthorizeBgImage();
+        return;
+    }
+
     if (action === 'preset-gray' || action === 'preset-white') {
         const name = action === 'preset-gray' ? 'gray' : 'white';
         const preset = THEME_PRESETS[name];
@@ -3551,26 +4249,96 @@ function handleThemeAction(action) {
             localStorage.setItem(GRAPH_PROGRESS_KEY, preset.progressColor || DEFAULT_PROGRESS_COLOR);
         } catch (e) {}
         applyThemeColors(_themeDraft, { lightUI: name === 'white', clearNodeColors: true });
+
+        /* ★ 预设主题必须同时清除背景图
+           ------------------------------------------------------------
+           「默认灰 / 默认白」是完整的视觉方案，包含画布底色。
+           如果只换颜色、留着背景图，画布上看到的仍是那张图，
+           灰白底色被完全盖住 —— 用户会觉得「点了没反应」。
+
+           而且此时面板会进入「已改用背景图」状态，
+           背景色那一行是灰的，连手动改回来的入口都没有。
+           所以这里直接清掉背景图，保证预设效果真正可见。 */
+        const _hadBg = hasBgImage();
+        if (_hadBg) {
+            clearBgImage();
+        }
+
         saveActiveTheme(name, _themeDraft);
         refreshThemePanel();
-        if (typeof showToast === 'function') showToast(name === 'white' ? '☀️ 默认白' : '🌙 默认灰');
+        if (typeof showToast === 'function') {
+            const _base = name === 'white' ? '☀️ 默认白' : '🌙 默认灰';
+            showToast(_hadBg ? _base + '（已移除背景图）' : _base);
+        }
         return;
     }
 
     if (action === 'save1' || action === 'save2') {
         const slot = action === 'save1' ? 'slot1' : 'slot2';
         const slots = loadThemeSlots();
+
+        /* ★ 保存时一并记录「背景图」
+           ------------------------------------------------------------
+           主题 = 背景 + 颜色。之前只存四个颜色字段，
+           于是：
+             · 存主题1 时正用着背景图 → 读到主题1 却是纯色（图没了）
+             · 存主题1 时是纯色，之后设了背景图 → 再读主题1 时
+               图还在，颜色全变了但图盖着看不出效果 —— 前后状态对不上
+
+           ★ 存储分工（关键）
+             localStorage 里只写 hasBgImage: true/false —— 几字节。
+             真正的 FileSystemFileHandle 存进 IndexedDB，键名是
+             'slot1' / 'slot2'，与主背景图（'main'）互不干扰。
+
+             这样即使两个槽位都带图，localStorage 占用也只是两个布尔值，
+             完全不会和工作流数据抢空间。
+
+             为什么不能把 handle 塞进 slots 对象：
+               FileSystemFileHandle 是无法 JSON 序列化的对象，
+               JSON.stringify 会把它变成 {} —— 存进去就废了。 */
         slots[slot] = {
             bgCanvas: _themeDraft.bgCanvas,
             bgNode: _themeDraft.bgNode,
             bgParam: _themeDraft.bgParam,
             paramFollowsNode: !!_themeDraft.paramFollowsNode,
-            useHomeStyle: !!_themeDraft.useHomeStyle
-            };
-        saveThemeSlots(slots);
+            useHomeStyle: !!_themeDraft.useHomeStyle,
+            progressColor: _themeDraft.progressColor || DEFAULT_PROGRESS_COLOR,
+            hasBgImage: hasBgImage(),
+            bgFileName: hasBgImage() ? getBgImageName() : '',
+            /* ★ 遮罩也属于「这张背景图的显示方式」，
+               要跟着主题一起存。只存两个值，几字节。 */
+            bgMaskOpacity: _bgMaskOpacity,
+            bgMaskColor: _bgMaskColor
+        };
+
+        /* handle 存 IndexedDB（异步，不阻塞面板） */
+        if (hasBgImage() && _graphBgHandle) {
+            _idbSet(slot, _graphBgHandle).catch(function () {
+                /* IndexedDB 写失败：把标记改回 false，避免「说有图却读不到」 */
+                try {
+                    slots[slot].hasBgImage = false;
+                    slots[slot].bgFileName = '';
+                    saveThemeSlots(slots);
+                    refreshThemePanel();
+                } catch (e) { }
+            });
+        } else {
+            /* 当前没用背景图：清掉该槽位可能残留的旧 handle */
+            _idbDel(slot).catch(function () { });
+        }
+
+        try {
+            saveThemeSlots(slots);
+        } catch (err) {
+            alert('保存主题失败：浏览器存储空间不足。');
+            refreshThemePanel();
+            return;
+        }
+
         refreshThemePanel();
         if (typeof showToast === 'function') {
-            showToast('💾 已保存到' + (action === 'save1' ? '主题1' : '主题2'));
+            const _slotName = action === 'save1' ? '主题1' : '主题2';
+            showToast('💾 已保存到' + _slotName + (hasBgImage() ? '（含背景图）' : ''));
         }
         return;
     }
@@ -3589,11 +4357,90 @@ function handleThemeAction(action) {
             progressColor: t.progressColor || (_themeDraft && _themeDraft.progressColor) || DEFAULT_PROGRESS_COLOR
             };
         applyThemeColors(_themeDraft, { clearNodeColors: true });
+
+        /* ★ 同时恢复背景图状态
+           ------------------------------------------------------------
+           槽位里只有 hasBgImage 标记和文件名；
+           真正的文件句柄在 IndexedDB 里，键名就是 slot1 / slot2。
+
+           四种情况：
+             ① 有标记 + IndexedDB 里有 handle → 读文件并显示
+             ② 有标记但 handle 丢了（清过站点数据）→ 提示并转为纯色
+             ③ handle 有但文件已删/移动 → getFile 抛错 → 提示文件丢失
+             ④ 主题本身是纯色方案 → 清掉当前背景图
+
+           第 ④ 条最容易漏：从「带图主题」切到「纯色主题」时，
+           如果不清旧图，颜色主题变了却完全看不出来。 */
+        const _slotHasBg = !!t.hasBgImage;
+        const _hadBg = hasBgImage();
+        const _slotName = action === 'use1' ? '主题1' : '主题2';
+
         saveActiveTheme(null, _themeDraft);
-        refreshThemePanel();
-        if (typeof showToast === 'function') {
-            showToast('✅ 已启用' + (action === 'use1' ? '主题1' : '主题2'));
+
+        /* ★ 先恢复遮罩设置（如果有存）
+           ------------------------------------------------------------
+           遮罩属于「这张图的显示方式」，与图一起保存、一起恢复。
+           旧版本保存的主题没有这两个字段，这里做兜底：
+           缺失就沿用当前值，不会把用户正在用的遮罩重置掉。 */
+        if (typeof t.bgMaskOpacity === 'number' && isFinite(t.bgMaskOpacity)) {
+            _bgMaskOpacity = Math.max(0, Math.min(1, t.bgMaskOpacity));
         }
+        if (typeof t.bgMaskColor === 'string' && /^#[0-9a-f]{6}$/i.test(t.bgMaskColor)) {
+            _bgMaskColor = t.bgMaskColor;
+        }
+        _saveBgMaskSetting();
+
+        if (!_slotHasBg) {
+            /* ④ 纯色主题：移除当前背景图 */
+            if (_hadBg) clearBgImage();
+            refreshThemePanel();
+            if (typeof showToast === 'function') showToast('✅ 已启用' + _slotName);
+            return;
+        }
+
+        /* ① 尝试从 IndexedDB 取 handle */
+        _idbGet(slot).then(function (handle) {
+            if (!handle) {
+                /* ② handle 丢了 */
+                if (_hadBg) clearBgImage();
+                refreshThemePanel();
+                alert('该主题记录的背景图已不可用（浏览器数据可能被清理过）。\n'
+                    + '画布已恢复为纯色背景，可以重新选择一张图片。');
+                return;
+            }
+
+            const perm = handle.queryPermission
+                ? handle.queryPermission({ mode: 'read' })
+                : Promise.resolve('granted');
+
+            return perm.then(function (state) {
+                if (state !== 'granted') {
+                    /* 权限失效：先记下 handle，让用户手动授权 */
+                    _graphBgHandle = handle;
+                    _graphBgFileName = handle.name || '';
+                    alert('该主题需要重新授权读取背景图。\n'
+                        + '请在主题设置里点击「重新授权背景图」。');
+                    refreshThemePanel();
+                    return;
+                }
+                return _loadBgFromHandle(handle).then(function () {
+                    _graphBgHandle = handle;
+                    try { localStorage.setItem(GRAPH_BG_IMAGE_KEY, '1'); } catch (e) { }
+                    try { render(); } catch (e) { }
+                    refreshThemePanel();
+                    if (typeof showToast === 'function') showToast('✅ 已启用' + _slotName + '（含背景图）');
+                }).catch(function () {
+                    /* ③ 文件被删/移动 */
+                    _graphBgFileName = handle.name || '';
+                    _graphBgHandle = null;
+                    _onBgFileLost();
+                });
+            });
+        }).catch(function () {
+            if (_hadBg) clearBgImage();
+            refreshThemePanel();
+            alert('读取主题背景图失败。');
+        });
         return;
     }
 
@@ -3602,6 +4449,8 @@ function handleThemeAction(action) {
         const slots = loadThemeSlots();
         slots[slot] = null;
         saveThemeSlots(slots);
+        /* 同步清掉 IndexedDB 里的句柄，否则会一直占着一条无用记录 */
+        _idbDel(slot).catch(function () { });
         refreshThemePanel();
         if (typeof showToast === 'function') {
             showToast('已删除' + (action === 'del1' ? '主题1' : '主题2'));
@@ -3611,6 +4460,8 @@ function handleThemeAction(action) {
 
     if (action === 'delete-all') {
         saveThemeSlots({ slot1: null, slot2: null });
+        _idbDel('slot1').catch(function () { });
+        _idbDel('slot2').catch(function () { });
         /* 回到默认灰 */
         const preset = THEME_PRESETS.gray;
         _themeDraft = {
@@ -8913,8 +9764,67 @@ function render() {
     const w = canvas.width / _dpr;
     const h = canvas.height / _dpr;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
-    ctx.fillStyle = cssVar('--bg-app', '#1a1a1a');
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    /* ★ 背景：图片 与 纯色 二选一
+       ------------------------------------------------------------
+       有背景图时【不填纯色】，直接把图铺满画布（cover 方式），
+       无背景图时按原来的逻辑填背景色。
+
+       为什么用 cover 而不是 stretch：
+         stretch 会把图片拉伸变形（人像变胖、字体压扁），
+         看起来像 bug。cover 保持原比例、裁掉溢出部分，
+         是壁纸类背景的通用做法。
+
+       性能：这是一次 drawImage，且只在 render() 时执行 ——
+       而 render() 只在操作时触发，静止不重绘，
+       所以缩放/拖拽时每帧多一次图片绘制，成本极小（GPU 加速）。 */
+    const _bgReady = hasBgImage();
+    if (_bgReady) {
+        const imgW = _graphBgImage.naturalWidth;
+        const imgH = _graphBgImage.naturalHeight;
+        const cw = canvas.width;
+        const ch = canvas.height;
+
+        /* cover 计算：取让图片刚好铺满画布的较大缩放比 */
+        const rScale = Math.max(cw / imgW, ch / imgH);
+        const dw = imgW * rScale;
+        const dh = imgH * rScale;
+        const dx = (cw - dw) / 2;
+        const dy = (ch - dh) / 2;
+
+        try {
+            /* 先铺一层与背景色相同的底，避免图片边缘出现透明缝隙 */
+            ctx.fillStyle = cssVar('--bg-app', '#1a1a1a');
+            ctx.fillRect(0, 0, cw, ch);
+            ctx.drawImage(_graphBgImage, dx, dy, dw, dh);
+
+            /* ★ 遮罩层：盖在图片上、网格与节点之下
+               ------------------------------------------------------------
+               为什么必须有这一层：
+                 背景图常常又亮又花，节点上的文字（尤其是浅色主题下的
+                 深色字）直接压在图上就完全看不清。
+               加一层半透明色块后，图的氛围还在，但对比度回来了。
+
+               为什么单独用 globalAlpha 而不是把颜色写成 rgba：
+                 用户可能选任意颜色，「颜色透明度」和「遮罩强度」
+                 是两个正交的维度，分开控制更直观。
+                 （取色器只给 #rrggbb，不含 alpha。） */
+            if (_bgMaskOpacity > 0) {
+                ctx.save();
+                ctx.globalAlpha = _bgMaskOpacity;
+                ctx.fillStyle = _bgMaskColor;
+                ctx.fillRect(0, 0, cw, ch);
+                ctx.restore();
+            }
+        } catch (e) {
+            /* 绘制失败（极端情况）时回退到纯色，保证画布不会变黑 */
+            ctx.fillStyle = cssVar('--bg-app', '#1a1a1a');
+            ctx.fillRect(0, 0, cw, ch);
+        }
+    } else {
+        ctx.fillStyle = cssVar('--bg-app', '#1a1a1a');
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+    }
     ctx.save();
     ctx.scale(_dpr, _dpr);
     ctx.translate(transform.offsetX, transform.offsetY);
@@ -10044,7 +10954,24 @@ function openParamEditor(node, paramIndex) {
         font-size: ${Math.max(9, 9 * scale)}px;
         font-family: inherit;
         background: ${cssVar('--bg-param', '#101010')};
-        color: ${cssVar('--text-main', '#e0e0e0')};
+        /* ★ 文字色必须跟随【参数色】，不能跟节点色
+           ------------------------------------------------------------
+           原来这里用 --text-main，它是按【节点底色】的明暗派生的。
+           一旦取消「参数色自动跟随节点色」，参数框底色和节点底色
+           就可以是两种明暗 —— 此时文字色就错了：
+
+             · 参数色调成浅色、节点色仍是深色
+               → --text-main 是白色 → 白字落在浅底上看不清
+             · 反之参数色深、节点色浅 → 黑字落在深底上
+
+           这些输入框是【聚焦时才创建的真实 DOM 元素】，
+           失焦后就变回 Canvas 上按 --text-param-value 绘制的文字，
+           而那个变量正是按参数色派生的。于是表现为：
+              打字时颜色错 → 一失焦就正常。
+
+           改用 --text-param-value 后，输入态与静态态共用同一套
+           对比色推导，两者永远一致。 */
+        color: ${cssVar('--text-param-value', '#e0e0e0')};
         text-align: ${_isSelect ? 'center' : (_isTextarea ? 'left' : 'right')};
         text-align-last: ${_isSelect ? 'center' : 'auto'};
         border: none;
@@ -11082,6 +12009,12 @@ function addNode(classType, screenX, screenY) {
     showToast('➕ 已添加 ' + classType);
     buildGraph(workflow);
     render();
+    /* 节点「落地」音：用 nodeLand 而不是 drop。
+       两者语义相近（都是「东西放上去」），但材质不同：
+         drop     = 软的东西（图片/纸张）→ 摩擦感的「嚓」
+         nodeLand = 硬的方块（节点）     → 干脆的「啪」
+       听感上能区分「导入了一张图」和「放了一个节点」。 */
+    _graphSfx('nodeLand');
 }
 
 function createNodeCopyAt(sourceData, canvasX, canvasY) {
@@ -12270,10 +13203,21 @@ canvas.addEventListener('mousedown', function(e) {
                         origX: newNode.x, origY: newNode.y, moved: false };
                     _bindWindowDragTracking();
                     render();
+                    /* Alt+点击复制：新节点出现，同样是「落地」 */
+                    _graphSfx('nodeLand');
                 }
             }
             return;
         }
+        /* ★ 节点选中音
+           ------------------------------------------------------------
+           链路图节点是 Canvas 绘制，没有对应的 DOM 元素，
+           所以音效必须在这里（命中检测之后）触发，不能用事件委托。
+
+           只在「选中状态真的发生变化」时响 —— 反复点同一个已选中的节点
+           不应该一直响，否则拖动前的那次点击也会多一声。 */
+        const _wasSelected = isNodeSelected(n.id);
+
         /* ★ Ctrl+点击：切换该节点的选中状态，支持任意多选 */
         if (e.ctrlKey || e.metaKey) {
             toggleNodeSelection(n.id);
@@ -12281,6 +13225,9 @@ canvas.addEventListener('mousedown', function(e) {
             selectedGroupId = null;
             dragState = null;
             render();
+            /* Ctrl+点击 切换选中：用单音的 nodeSelect，
+               与普通点选保持一致（都是「节点选中」这个语义）。 */
+            _graphSfx('nodeSelect');
             return;
         }
 
@@ -12291,6 +13238,10 @@ canvas.addEventListener('mousedown', function(e) {
         } else if (String(selectedNodeId) !== String(n.id)) {
             selectedNodeId = n.id;   // 更新主选中，选区不变
         }
+        /* 选中态变了才响：从「未选中」点到「选中」是一次有意义的操作。
+           用 nodeSelect（单音）而不是 select（双音）——
+           链路图里点节点更离散，不需要那层「拈-拈」的节奏感。 */
+        if (!_wasSelected) _graphSfx('nodeSelect');
         selectedEdge = null;
         /* ★ 选中节点即取消组的选中高亮：
            组的选中是独立状态，不与节点/连线互斥就会出现
@@ -13304,6 +14255,15 @@ function createNodeAtRelease(classType, matchSlotName, matchSide) {
     }
     buildGraph(workflow);
     render();
+    /* ★ 连线上拉出节点的落位音
+       ------------------------------------------------------------
+       节点有两个创建入口，之前只给「搜索/菜单添加」加了音效，
+       这条路径（从端口拖出连线 → 弹窗里选节点）漏掉了。
+
+       两者都应该响：对用户来说都是「节点出现了」，
+       音效不该因为触发方式不同而有区别。
+       用同一个 nodeLand，保证听感一致。 */
+    _graphSfx('nodeLand');
 }
 
 nodePickerInput.addEventListener('input', function() {
@@ -14508,8 +15468,20 @@ function getGraphRunCount() {
 })();
 
 async function executeFromGraph() {
-    if (_executing) { await stopGraphExecution(); return; }
-    if (!workflow || Object.keys(workflow).length === 0) { showToast('⚠️ 没有可执行的工作流'); return; }
+    /* 已经在执行 → 这是「中止」操作 */
+    if (_executing) {
+        _graphSfx('close');
+        await stopGraphExecution();
+        return;
+    }
+    if (!workflow || Object.keys(workflow).length === 0) {
+        showToast('⚠️ 没有可执行的工作流');
+        _graphSfx('warn');
+        return;
+    }
+
+    /* 真正开始执行 */
+    _graphSfx('start');
 
     const runN = getGraphRunCount();
 
@@ -14702,7 +15674,13 @@ function pollGraphResult(promptId, btn) {
                执行次数为 1 时行为和原来一致。 */
             const _q = _execQueue;
             const _hasMore = !!(_q && _executing && _q.index < _q.total);
-            if (!_hasMore) resetGraphExecButton();
+            if (!_hasMore) {
+                resetGraphExecButton();
+                /* ★ 真正的「执行完成」—— 只有所有轮次都跑完才响。
+                   中途轮次不响，避免批处理时每轮都来一声。
+                   中止走的是 stopGraphExecution，不会到这里。 */
+                _graphSfx('finish');
+            }
             const outputs = entry.outputs || {};
             const images = [];
             for (const nodeId in outputs) {
@@ -15641,6 +16619,8 @@ document.addEventListener('keydown', function(e) {
             buildGraph(workflow);
             render();
             showToast('📋 已粘贴节点');
+            /* 粘贴出一个节点，也是「落地」 */
+            _graphSfx('nodeLand');
         }
         e.preventDefault();
         return;
@@ -16283,6 +17263,74 @@ function closeGraphCompare() {
 }
 
 window.closeGraphCompare = closeGraphCompare;
+
+/* ============================================================
+ * ★ 界面音效（与主页 / 遮罩编辑器 / 视频编辑器共用 ui-sound.js）
+ * ------------------------------------------------------------
+ *  按「功能语义」选音色，不按页面选 —— 同一个动作在任何页面
+ *  听起来都应该一样：
+ *
+ *    工具栏按钮 / 普通按钮   → click
+ *    执行工作流              → start
+ *    执行完成                → finish
+ *    打开 / 关闭面板         → open / close
+ *    选中节点                → select
+ *    缩放 / 视图切换         → toggle
+ *    导出成功                → success
+ *
+ *  用事件委托挂在 document 上，不逐个绑定 —— 这个文件里的按钮
+ *  既有静态 HTML 的，也有大量动态创建的，委托一处即可全覆盖。
+ * ============================================================ */
+function _graphSfx(kind) {
+    try { if (window.UiSound) window.UiSound.play(kind); } catch (e) { }
+}
+
+(function initGraphViewerSounds() {
+    if (!window.UiSound) return;
+
+    /* ---- 按钮点击 ---- */
+    document.addEventListener('pointerdown', function (ev) {
+        try {
+            if (ev.button !== 0) return;
+            const t = ev.target;
+            if (!t || !t.closest) return;
+
+            /* 输入框里打字不发声 */
+            if (t.closest('input[type=text], input[type=search], input[type=number], textarea, [contenteditable="true"]')) {
+                return;
+            }
+            /* 节点内部不是按钮意义上的点击，画布交互由各自的逻辑处理 */
+            if (t.closest('video')) return;
+
+            const btn = t.closest('button, [role="button"], .toolbar-btn');
+            if (!btn) return;
+            if (btn.disabled) return;
+
+            /* 执行按钮单独处理（它有自己的语义），避免响两声 */
+            if (btn.id === 'execGraphBtn') return;
+
+            /* ★ 主题面板内的按钮也需要音效
+               ------------------------------------------------------------
+               之前这里把整个 #themeSettingsOverlay 排除了，理由是
+               「面板内部有自己的反馈」—— 但实际上面板里的按钮
+               （预设、保存、启用、关闭…）点了没有任何声音，
+               而它们是高频操作，应当有统一的点击反馈。
+
+               唯一要注意的是「选背景图」这类会弹系统对话框的按钮：
+               它的反馈由文件选择框本身承担，这里照常给一声也无妨
+               （系统框要过几十毫秒才出现，不会撞在一起）。 */
+            _graphSfx('click');
+        } catch (e) { }
+    }, true);
+
+    /* ★ 节点选中音不在这里做
+       ------------------------------------------------------------
+       原来想用 document 的 click 委托判断「点中了节点」，
+       但链路图的节点是【Canvas 画出来的】，不是 DOM 元素 ——
+       画布上只有一个 <canvas>，closest() 永远找不到节点。
+       所以改为在 canvas 的 mousedown 命中逻辑里直接发声，
+       见 getNodeAt() 命中分支。 */
+})();
 
 /* ============================================================
    页面加载
