@@ -83,12 +83,12 @@ html,body{
   --text-primary: #1d1d1f;
   --text-secondary: #6e6e73;
   --border-color: rgba(255,255,255,0.10);
-  --accent-default: #4E9BEF;
+  --accent-default: #007BFF;
   --bg-main-default: #000000;
   --bg-card-default: #282828;
   --bg-alpha: 0.85;
   --accent-color: var(--accent-default);
-  --accent-rgb: 78, 155, 239;
+  --accent-rgb: 0, 123, 255;
   /* ★ 叠在强调色上的文字/图标颜色
      ------------------------------------------------------------
      强调色可能是亮黄、亮青这类高明度色，白字会糊成一片。
@@ -110,7 +110,7 @@ html,body{
   --splitter-width:4px;
   --splitter-color:transparent;
   --splitter-hover:#007aff;
-  --card-gap: 5px;
+  --card-gap: 4px;
 }
 @keyframes pulse {
   0%, 100% { opacity: 1; }
@@ -143,7 +143,7 @@ body {
   flex-shrink:0;
   border-radius:4px;
   transition:background 0.25s ease, transform 0.25s ease;
-  margin: 4px 0;
+  margin: 2px 0;
   position: relative;
 }
 .splitter::before{
@@ -219,7 +219,7 @@ body {
 }
 .resize-handle {
   flex-shrink: 0;
-  height: 6px;
+  height: 4px;
   cursor: ns-resize;
   display: flex;
   align-items: center;
@@ -250,7 +250,7 @@ body {
 }
 .left-inner-splitter {
   flex-shrink: 0;
-  height: 6px;
+  height: 4px;
   cursor: ns-resize;
   display: flex;
   align-items: center;
@@ -284,7 +284,7 @@ body {
 
 .right-inner-splitter {
   flex-shrink: 0;
-  height: 6px;
+  height: 4px;
   cursor: ns-resize;
   display: flex;
   align-items: center;
@@ -339,7 +339,7 @@ body {
   border-radius: 4px !important;
   box-shadow: 0 8px 40px rgba(0, 0, 0, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.5), inset 0 -2px 4px rgba(0, 0, 0, 0.05) !important;
   padding: 12px 14px 14px 14px;
-  max-height: 60vh;
+  max-height: 80vh;
   overflow-y: auto;
   opacity: 0;
   transition: opacity 0.25s ease, transform 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
@@ -414,7 +414,8 @@ input[type="color"]::-moz-color-swatch{
   border:none;
   border-radius:calc(var(--radius-sm) - 0px);
 }
-.scheme-btn {
+.scheme-btn,
+.default-skin-btn {
   flex:1;
   min-width:32px;
   padding:4px 6px;
@@ -425,10 +426,12 @@ input[type="color"]::-moz-color-swatch{
   font-weight:600;
   letter-spacing:0.2px;
 }
-.scheme-btn:hover {
+.scheme-btn:hover,
+.default-skin-btn:hover {
   transform:translateY(-1px);
 }
-.scheme-btn:active {
+.scheme-btn:active,
+.default-skin-btn:active {
   transform:translateY(1px);
 }
 .scheme-btn.active-scheme {
@@ -450,6 +453,260 @@ input[type="color"]::-moz-color-swatch{
   box-shadow:var(--shadow-soft);
   transition:var(--transition-all);
 }
+
+:root {
+    --bevel-light: rgba(255,255,255,0.16);
+    --bevel-dark: rgba(0,0,0,0.30);
+}
+
+/* ★ 向内立体边框（body.border-bevel）
+   用 ::before 覆盖层做「左/上亮、右/下暗」四边渐变：
+     · 每条渐变只覆盖对应的一条边（0..3px），互不干扰
+     · 渐变色由 JS 按卡片色算出的 --bevel-light / --bevel-dark 控制
+     · 不依赖 box-shadow，因此不会出现「暗边上漏出亮边」的叠加问题
+   ============================================================ */
+body.border-bevel .top-nav,
+body.border-bevel .left-title-bar,
+body.border-bevel .gallery-card,
+body.border-bevel .gallery-preview-card,
+body.border-bevel .chat-container,
+body.border-bevel .image-preview-area,
+body.border-bevel .input-section textarea,
+body.border-bevel .params-panel-fixed,
+body.border-bevel .json-import-box,
+body.border-bevel .comfyui-params,
+body.border-bevel .settings-panel {
+    position: relative;
+}
+body.border-bevel .top-nav::before,
+body.border-bevel .left-title-bar::before,
+body.border-bevel .gallery-card::before,
+body.border-bevel .gallery-preview-card::before,
+body.border-bevel .chat-container::before,
+body.border-bevel .image-preview-area::before,
+body.border-bevel .params-panel-fixed::before,
+body.border-bevel .json-import-box::before,
+body.border-bevel .comfyui-params::before,
+body.border-bevel .settings-panel::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+    z-index: 5;
+    background:
+        linear-gradient(to bottom, var(--bevel-light) 0, transparent 7px) top left / 100% 7px no-repeat,
+        linear-gradient(to right,  var(--bevel-light) 0, transparent 7px) top left / 7px 100% no-repeat,
+        linear-gradient(to top,    var(--bevel-dark) 0, transparent 7px) bottom right / 100% 7px no-repeat,
+        linear-gradient(to left,   var(--bevel-dark) 0, transparent 7px) bottom right / 7px 100% no-repeat;
+    opacity: 1;
+}
+/* ★ 同时处于专业模式时，卡片底色是 --bg-card（与炫彩模式相同），
+   明暗仍用卡片色计算的 --bevel-light/--bevel-dark。 */
+
+/* ★ 底部两个大按钮（图生图批处理 / 执行）同样应用立体边框。
+   它们用强调色混合卡片色作底，明暗用 --accent-light / --accent-dark，
+   与卡片一样走 ::before 四边渐变，不用 box-shadow。 */
+body.border-bevel #batchProcessBtn,
+body.border-bevel #executeWorkflowBtn {
+    position: relative;
+}
+/* ★ textarea 是替换元素，不支持 ::before，所以提示词/对话输入框改用
+   background-image 的四边线性渐变叠加来做同样的立体边框。 */
+/* ★ 对话/提示词输入框的立体边框：textarea 不支持 ::before，
+   改在它的父容器 .input-wrapper 上加覆盖层（div 支持伪元素）。 */
+body.border-bevel .input-wrapper {
+    position: relative;
+}
+body.border-bevel .input-wrapper::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: var(--radius-lg);
+    pointer-events: none;
+    z-index: 5;
+    background:
+        linear-gradient(to bottom, var(--bevel-light) 0, transparent 8px) top left / 100% 8px no-repeat,
+        linear-gradient(to right,  var(--bevel-light) 0, transparent 8px) top left / 8px 100% no-repeat,
+        linear-gradient(to top,    var(--bevel-dark) 0, transparent 8px) bottom right / 100% 8px no-repeat,
+        linear-gradient(to left,   var(--bevel-dark) 0, transparent 8px) bottom right / 8px 100% no-repeat;
+}
+body.border-bevel .input-section textarea {
+    background-image:
+        linear-gradient(to bottom, var(--bevel-light) 0, transparent 8px),
+        linear-gradient(to right,  var(--bevel-light) 0, transparent 8px),
+        linear-gradient(to top,    var(--bevel-dark) 0, transparent 8px),
+        linear-gradient(to left,   var(--bevel-dark) 0, transparent 8px);
+    background-repeat: no-repeat;
+    background-position: top left, top left, bottom right, bottom right;
+    background-size: 100% 4px, 4px 100%, 100% 4px, 4px 100%;
+    background-color: var(--bg-card);
+}
+body.border-bevel #batchProcessBtn::before,
+body.border-bevel #executeWorkflowBtn::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+    z-index: 5;
+    background:
+        linear-gradient(to bottom, var(--accent-light) 0, transparent 7px) top left / 100% 7px no-repeat,
+        linear-gradient(to right,  var(--accent-light) 0, transparent 7px) top left / 7px 100% no-repeat,
+        linear-gradient(to top,    var(--accent-dark) 0, transparent 7px) bottom right / 100% 7px no-repeat,
+        linear-gradient(to left,   var(--accent-dark) 0, transparent 7px) bottom right / 7px 100% no-repeat;
+}
+
+/* ★ 角花主题 · 只保留中央主预览窗的四角矢量角饰（1517055.svg）
+   同一张 SVG 由 JS 注入 4 个 <img>，用 CSS transform 依次旋转 90°；
+   颜色由 fill 继承，用 CSS filter 按卡片色做反向黑白变化。 */
+body.border-corner .chat-container,
+body.border-corner .image-preview-area,
+body.border-zh .chat-container,
+body.border-zh .image-preview-area {
+    position: relative;
+}
+/* ★ 装饰挂载层：对话窗外层 .main-content-area（不随消息滚动）与图像预览窗 */.chat-deco-host,.preview-deco-host {
+    position: relative;
+}
+.corner-deco {
+    position: absolute;
+    width: 112px;
+    height: 112px;
+    pointer-events: none;
+    z-index: 1;
+    transform-origin: center center;
+}
+.corner-deco img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    opacity: 0.9;
+    filter: brightness(0) invert(var(--corner-inv, 0.75));
+}
+/* 原始 1517055.svg 的图案位于【左下角】；四个角依次旋转 90° */
+.corner-deco.corner-bl { left: 0; bottom: 0; transform: rotate(0deg); }
+.corner-deco.corner-br { right: 0; bottom: 0; transform: rotate(270deg); }
+.corner-deco.corner-tr { right: 0; top: 0; transform: rotate(180deg); }
+.corner-deco.corner-tl { left: 0; top: 0; transform: rotate(90deg); }
+
+/* 中式主题：角花位置整体转一圈（左下→左上，左上→右上，右上→右下，右下→左下） */
+body.border-zh .corner-deco.corner-bl { transform: rotate(270deg); }
+body.border-zh .corner-deco.corner-tl { transform: rotate(0deg); }
+body.border-zh .corner-deco.corner-tr { transform: rotate(90deg); }
+body.border-zh .corner-deco.corner-br { transform: rotate(180deg); }
+
+/* ★ 角花主题 · 边花（svg/1751088.svg）
+   两条水平边 + 两条垂直边各铺一条边花；与角饰同一套颜色（--corner-inv）
+   与同一层级（z-index 1，仅低于流光层与按钮层），可轻微遮挡预览窗。
+   用同一张「横边」SVG rotate 生成左右竖边，保证四边一致。 */
+.edge-deco {
+    position: absolute;
+    pointer-events: none;
+    z-index: 1;
+    display: flex;
+    justify-content: center;
+}
+.edge-deco img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    opacity: 0.9;
+    filter: brightness(0) invert(var(--corner-inv, 0.75));
+}
+.edge-deco.edge-top {
+    top: 0; left: 0; right: 0;
+    height: 96px;
+}
+.edge-deco.edge-bottom {
+    bottom: 0; left: 0; right: 0;
+    height: 96px;
+}
+.edge-deco.edge-left,
+.edge-deco.edge-right {
+    top: 0; bottom: 0;
+    width: 96px;
+    align-items: center;
+}
+.edge-deco.edge-left { left: 0; }
+.edge-deco.edge-right { right: 0; }
+.edge-deco.edge-left img,
+.edge-deco.edge-right img {
+    /* 旋转 90°：未旋转时高度 96、宽度 = 宿主高度（JS 注入时按 host.clientHeight 设置） */
+    height: 96px;
+    width: auto;
+    flex-shrink: 0;
+}
+.edge-deco.edge-left img { transform: rotate(90deg); }
+.edge-deco.edge-right img { transform: rotate(270deg); }
+/* ★ 流光主题：围绕中央预览窗（含对话窗）边框缓缓流动的两个点光源
+   关键点：不要旋转整个 ::after 矩形（那样看到的是一块矩形在转）。
+   改用 @property 注册角度变量 --flow-angle，让 conic-gradient 的 from 角度
+   随时间旋转，光斑就会贴着容器自身的边框走，矩形本身不动。
+   两个光源互为对面（相距 180°），每个光源前后都有长拖尾。 */
+@property --flow-angle {
+    syntax: '<angle>';
+    initial-value: 0deg;
+    inherits: false;
+}
+body.border-flow .chat-container,
+body.border-flow .image-preview-area {
+    position: relative;
+    isolation: isolate;
+}
+body.border-flow .chat-container::after,
+body.border-flow .image-preview-area::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+    z-index: 6;
+    padding: 3px;
+    background:
+        /* 两个光点：各自前后都有长拖尾（角度对称，相距 180°） */
+        conic-gradient(from var(--flow-angle, 0deg) at 50% 50%,
+            rgba(var(--accent-rgb,78,155,239), 0.00) 0deg,
+            rgba(var(--accent-rgb,78,155,239), 0.10) 18deg,
+            rgba(var(--accent-rgb,78,155,239), 0.42) 42deg,
+            rgba(var(--accent-rgb,78,155,239), 0.95) 52deg,
+            #fff 52.5deg,
+            rgba(var(--accent-rgb,78,155,239), 0.95) 53deg,
+            rgba(var(--accent-rgb,78,155,239), 0.42) 64deg,
+            rgba(var(--accent-rgb,78,155,239), 0.10) 88deg,
+            rgba(var(--accent-rgb,78,155,239), 0.00) 106deg,
+            rgba(var(--accent-rgb,78,155,239), 0.00) 180deg,
+            rgba(var(--accent-rgb,78,155,239), 0.10) 198deg,
+            rgba(var(--accent-rgb,78,155,239), 0.42) 222deg,
+            rgba(var(--accent-rgb,78,155,239), 0.95) 232deg,
+            #fff 232.5deg,
+            rgba(var(--accent-rgb,78,155,239), 0.95) 233deg,
+            rgba(var(--accent-rgb,78,155,239), 0.42) 244deg,
+            rgba(var(--accent-rgb,78,155,239), 0.10) 268deg,
+            rgba(var(--accent-rgb,78,155,239), 0.00) 286deg),
+        /* 细线：让整条边框始终有一圈很淡的强调色描边 */
+        linear-gradient(rgba(var(--accent-rgb,78,155,239), 0.16),
+                        rgba(var(--accent-rgb,78,155,239), 0.16));
+    -webkit-mask:
+        linear-gradient(#000 0 0) content-box,
+        linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask:
+        linear-gradient(#000 0 0) content-box,
+        linear-gradient(#000 0 0);
+    mask-composite: exclude;
+    animation: flowBorderSpin 14s linear infinite;
+}
+@keyframes flowBorderSpin {
+    from { --flow-angle: 0deg; }
+    to   { --flow-angle: 360deg; }
+}
+
+
+
+
 .top-nav{
   display:flex;
   justify-content:space-between;
@@ -651,6 +908,61 @@ select#modelSelect:focus{
   border-radius: var(--radius-md);
   flex-shrink: 0;
 }
+.btn-cloud-active {
+  box-shadow: inset 0 0 0 2px #ffffff, 0 0 10px rgba(175,108,255,0.55) !important;
+}
+.cloud-modal-backdrop {
+  position: fixed; inset: 0; z-index: 3500;
+  background: rgba(0,0,0,0.55);
+  backdrop-filter: blur(3px); -webkit-backdrop-filter: blur(3px);
+  display: none; align-items: center; justify-content: center;
+}
+.cloud-modal-backdrop.open { display: flex; }
+.cloud-modal {
+  width: min(760px, 94vw); max-height: 86vh; overflow-y: auto;
+  background: var(--bg-card); color: var(--text-secondary, #ccc);
+  border: 1px solid var(--border-color); border-radius: 14px;
+  box-shadow: 0 18px 60px rgba(0,0,0,0.6);
+  padding: 16px 18px 18px;
+}
+.cloud-modal-head { display:flex; align-items:center; justify-content:space-between; margin-bottom:6px; }
+.cloud-modal-title { font-size:15px; font-weight:700; color: var(--text-primary, #eee); display:flex; align-items:center; gap:6px; }
+.cloud-modal-close { background:transparent; border:none; color:#aaa; font-size:18px; cursor:pointer; line-height:1; padding:2px 6px; border-radius:6px; }
+.cloud-modal-close:hover { background: rgba(255,255,255,0.1); color:#fff; }
+.cloud-modal-hint { font-size:11px; line-height:1.6; color: var(--text-secondary, #aaa); opacity:.85; margin:0 0 10px; }
+.cloud-current { font-size:11px; color: var(--card-contrast, #dbdbdb); margin-bottom:10px; display:none; }
+.cloud-group { margin-bottom: 14px; }
+.cloud-group-title { font-size:12px; font-weight:600; color: var(--text-primary, #ddd); margin: 8px 0 6px; display:flex; align-items:center; gap:6px; }
+.cloud-group-title .badge { font-size:9px; background: var(--bg-input); border:1px solid var(--border-color); border-radius:999px; padding:1px 7px; color:#9fd5a8; font-weight:500; }
+.cloud-group-title .badge.badge-warn { color:#ff6b6b; border-color:rgba(255,107,107,0.55); background:rgba(255,107,107,0.12); }
+.cloud-group-sub { font-size:10px; color: var(--text-secondary, #999); opacity:.75; margin: -2px 0 5px; }
+.cloud-cards { display:grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap:10px; }
+.cloud-card {
+  border:1px solid var(--border-color); border-radius:10px; padding:10px;
+  background: var(--bg-input); display:flex; flex-direction:column; gap:6px;
+}
+.cloud-card.selected { border-color: var(--accent-color, #7c4dff); box-shadow: 0 0 0 1px var(--accent-color, #7c4dff) inset; }
+.cloud-card-name { font-size:13px; font-weight:600; color: var(--text-primary, #f0f0f0); }
+.cloud-card-desc { font-size:10.5px; line-height:1.5; color: var(--text-secondary, #aaa); opacity:.85; flex:1; }
+.cloud-card-tags { display:flex; gap:4px; flex-wrap:wrap; }
+.cloud-tag { font-size:9px; padding:1px 6px; border-radius:999px; background: rgba(175,108,255,0.18); color:#d7c0ff; border:1px solid rgba(175,108,255,0.35); }
+.cloud-tag.vision { background: rgba(90,200,120,0.16); color:#a8e6b0; border-color: rgba(90,200,120,0.35); }
+.cloud-card-actions { display:flex; gap:6px; align-items:center; margin-top:2px; }
+.cloud-card-actions button { flex:1; font-size:11px; padding:5px 8px; border-radius:7px; border:1px solid var(--border-color); background: var(--bg-card); color: var(--text-primary, #eee); cursor:pointer; }
+.cloud-card-actions button:hover { border-color: var(--accent-color, #7c4dff); }
+.cloud-card-actions button.use { background: var(--accent-color, #7c4dff); border-color: var(--accent-color, #7c4dff); color: var(--accent-on-color, #fff); font-weight:600; }
+.cloud-card-actions button.use:hover { background: var(--accent-color, #7c4dff); filter: brightness(1.15); }
+.cloud-config-row { display:none; flex-direction:column; gap:4px; align-items:stretch; margin-top:2px; }
+.cloud-config-row.open { display:flex; }
+.cloud-config-row input { width:100%; box-sizing:border-box; font-size:11px; padding:5px 7px; border-radius:7px; border:1px solid var(--border-color); background:#111; color:#eee; outline:none; }
+.cloud-config-row button { font-size:11px; padding:5px 9px; border-radius:7px; border:1px solid var(--border-color); background:var(--bg-card); color:#eee; cursor:pointer; }
+.cloud-config-btns { display:flex; gap:6px; }
+.cloud-config-btns button { flex:1; }
+.cloud-key-status { font-size:9.5px; color:#9fd5a8; }
+.cloud-key-status.none { color:#d9a25f; }
+.cloud-footer { border-top:1px solid var(--border-color); padding-top:10px; display:flex; align-items:center; gap:10px; justify-content:space-between; font-size:11px; }
+.cloud-footer button { font-size:11px; padding:6px 12px; border-radius:8px; border:1px solid var(--border-color); background: var(--bg-input); color: var(--card-contrast, #fff); cursor:pointer; }
+.cloud-footer button.primary { background:#2e7d32; border-color:#2e7d32; }
 .btn-ollama {
   padding: 7px 14px;
   font-size: 12px;
@@ -1316,6 +1628,51 @@ body.pro-mode .gallery-item.active.multi-selected {
 }
 
 /* ============================================================
+   ★ 视频输入槽位
+   ------------------------------------------------------------
+   和图片槽位并列显示在网格末尾，但视觉上要一眼可辨：
+     · 中央播放三角（图片格没有）
+     · 编号用 V1 / V2 而不是 1 / 2
+     · 底色偏蓝，与图片格的强调色区分
+   ============================================================ */
+.gallery-video-cell {
+  position: relative;
+}
+
+/* 中央播放三角 */
+.gallery-video-play {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: 34%;
+  height: 34%;
+  max-width: 60px;
+  max-height: 60px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: rgba(255, 255, 255, 0.92);
+  background: rgba(0, 0, 0, 0.42);
+  border-radius: 50%;
+  pointer-events: none;
+  z-index: 2;
+  backdrop-filter: blur(2px);
+}
+.gallery-video-play svg {
+  width: 62%;
+  height: 62%;
+  display: block;
+  /* 三角相对圆形视觉重心偏左，微调让它看起来居中 */
+  margin-left: 6%;
+}
+
+/* 视频编号：V1 / V2，颜色区别于图片槽位 */
+.gallery-ref-num.gallery-ref-num-video {
+  background: rgba(120, 90, 220, 0.92);
+}
+
+/* ============================================================
    参考图格子右上角的清除按钮
    ------------------------------------------------------------
    点击 = 取消该格的参考图身份（等效右键菜单里的「取消第 N 参考图」），
@@ -1568,7 +1925,7 @@ body.pro-mode .gallery-item.active.multi-selected {
   background: color-mix(in srgb, var(--accent-color) 22%, transparent);
   color: var(--text-primary);
   padding:12px 16px;
-  border-radius:16px 16px 4px 16px;
+  border-radius:32px 32px 8px 32px;
   margin:10px 0;
   line-height:1.6;
   white-space:pre-wrap;
@@ -1580,7 +1937,7 @@ body.pro-mode .gallery-item.active.multi-selected {
   background:var(--bg-input);
   color: var(--text-primary);
   padding:12px 16px;
-  border-radius:4px 16px 16px 16px;
+  border-radius:8px 32px 32px 32px;
   margin:10px 0;
   line-height:1.6;
   white-space:pre-wrap;
@@ -1740,7 +2097,7 @@ body.ui-mode-image #promptInputSection {
    ============================================================ */
 .prompt-splitter {
   flex: 0 0 auto;
-  height: 6px;               /* 与 .left-inner-splitter 一致 */
+  height: 4px;               /* 与 .left-inner-splitter 一致 */
   cursor: ns-resize;
   display: none;             /* 仅双框模式显示 */
   align-items: center;
@@ -1827,7 +2184,7 @@ body.prompt-splitter-dragging textarea { pointer-events: none; }
   background: var(--bg-card);
   color: var(--text-primary);
   border: 1px solid var(--border-color);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-lg);
   min-height: 0;
   height: 100%;
   resize: none;
@@ -2873,7 +3230,7 @@ body.pro-mode {
 body.pro-mode .btn,
 body.pro-mode .jelly-sm,
 body.pro-mode .comfyui-params-btn,
-body.pro-mode .scheme-btn {
+body.pro-mode .scheme-btn, body.pro-mode .default-skin-btn {
   background: var(--bg-card) !important;
   backdrop-filter: blur(8px) !important;
   -webkit-backdrop-filter: blur(8px) !important;
@@ -2921,7 +3278,7 @@ body.pro-mode .settings-panel {
 
 body.pro-mode .msg-user {
   background: rgba(128, 128, 128, 0.20) !important;
-  border-radius: 6px 6px 2px 12px !important;
+  border-radius: 12px 12px 4px 24px !important;
   color: inherit !important;
   box-shadow: none !important;
 }
@@ -2929,7 +3286,7 @@ body.pro-mode .msg-user {
 body.pro-mode .msg-assist {
   background: var(--pro-bg) !important;
   border: 1px solid var(--pro-border) !important;
-  border-radius: 2px 12px 12px 12px !important;
+  border-radius: 4px 24px 24px 24px !important;
   color: inherit !important;
   box-shadow: none !important;
 }
@@ -3011,7 +3368,7 @@ body.pro-mode .node-params-panel {
 body.pro-mode .btn,
 body.pro-mode .jelly-sm,
 body.pro-mode .comfyui-params-btn,
-body.pro-mode .scheme-btn,
+body.pro-mode .scheme-btn, body.pro-mode .default-skin-btn,
 body.pro-mode textarea,
 body.pro-mode select,
 body.pro-mode input,
@@ -4153,10 +4510,10 @@ body.main-locked-by-graph textarea {
     bottom: 0;
     width: 0%;
     /* ★ 颜色来自 --progress-color（主页外观设置里的「进度色」）
-       默认 #ff8c1a 橙色；深色端用 color-mix 自动压暗一档，保留渐变质感。 */
+       默认 #1C90C8（RGB 28,144,200）；深色端用 color-mix 自动压暗一档，保留渐变质感。 */
     background: linear-gradient(90deg,
-        var(--progress-color, #ff8c1a),
-        color-mix(in srgb, var(--progress-color, #ff8c1a) 78%, #000));
+        var(--progress-color, #1C90C8),
+        color-mix(in srgb, var(--progress-color, #1C90C8) 78%, #000));
     border-radius: 0;
     pointer-events: none;
     z-index: 0;
@@ -4332,6 +4689,20 @@ body.main-locked-by-graph textarea {
 #executeWorkflowBtn .exec-label-running { display: none; }
 #executeWorkflowBtn .exec-icon-idle,
 #executeWorkflowBtn .exec-label-idle { display: inline-flex; }
+/* ★ 步数显示：执行中在“中止”旁边显示 (value/max)，如 (3/20) */
+#executeWorkflowBtn .exec-step-count {
+    display: none;
+    margin-left: 2px;
+    font-variant-numeric: tabular-nums;
+    font-weight: 600;
+    font-size: 0.92em;
+    opacity: 0.95;
+}
+#executeWorkflowBtn[data-state="running"] .exec-step-count,
+#executeWorkflowBtn[data-state="stopping"] .exec-step-count {
+    display: inline-flex;
+    align-items: center;
+}
 
 /* ---- 执行中：橙色进度态 ----
    ★ 底层保持原来的强调色底，由 .exec-progress-fill 从左往右覆盖成橙色，
@@ -4694,6 +5065,7 @@ body.pro-mode .comfyui-params-btn#stopExecutionBtn {
         </div>
         <button class="btn btn-success btn-ollama" onclick="loadModelIntoGpu()"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-plus preview-icon"><path d="M5 12h14"/><path d="M12 5v14"/></svg>Ollama模型</button>
         <button class="btn btn-danger btn-ollama" onclick="unloadAllModels()"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-trash-off preview-icon"><path d="M10 11v6"/><path d="M14 17v-3"/><path d="M16 6V4a2 2 0 00-2-2h-4a2 2 0 00-1.576.768"/><path d="M19 6v7.344"/><path d="m2 2 20 20"/><path d="M21 6h-9.344"/><path d="M3 6h3"/><path d="M5 6v14a2 2 0 002 2h10a2 2 0 002-2v-1"/></svg>卸载模型</button>
+        <button class="btn btn-purple btn-ollama" id="cloudModelBtn" onclick="openCloudModelModal()" title="选择云端模型（OpenAI 兼容 API，支持看图）"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-cloud preview-icon"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg><span id="cloudModelBtnLabel">云端模型</span></button>
         <button class="btn btn-primary btn-ollama" id="toggleSettings" onclick="toggleSettingsPanel()"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-settings preview-icon"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/></svg>设置</button>
       </div>
     </div>
@@ -4835,6 +5207,7 @@ body.pro-mode .comfyui-params-btn#stopExecutionBtn {
         <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-ban preview-icon exec-icon-running"><circle cx="12" cy="12" r="10"/><path d="M4.929 4.929 19.07 19.071"/></svg>
         <span class="exec-label-idle">执行</span>
         <span class="exec-label-running">中止</span>
+        <span class="exec-step-count" id="execStepCount"></span>
       </span>
       <!-- ★ 执行次数：按控制模式自动推进 seed，否则 ComfyUI 会因缓存命中返回同一结果 -->
       <span class="exec-batch-opts" id="execBatchOpts">
@@ -5349,6 +5722,9 @@ async function openImageViewer(src, item) {
         preload.onload = r;
         preload.onerror = r;
     });
+    /* ★ 等解码完成再测量布局，否则 img.clientWidth/Height 可能为 0 或尚未
+       被 max-width/max-height 约束，拟合倍率会算错，导致大图显示不全。 */
+    try { if (preload.decode) await preload.decode(); } catch (e) {}
 
     // 3. 关闭已有弹窗
     closeZoomWindow();
@@ -5439,6 +5815,9 @@ overlay.style.opacity = '0';
 overlay.style.transition = 'opacity 0.18s ease';
 document.body.appendChild(overlay);
 
+/* ★ 先等新 img 解码完成，再做下面的布局测量（否则 clientWidth/Height 可能为 0 或还没被 CSS 约束） */
+if (img.decode) { try { await img.decode(); } catch (e) {} }
+
 /* ★ 到这里再算 fitScale：必须等 <img> 真正完成布局。
    ------------------------------------------------------------
    顺序很关键：
@@ -5462,6 +5841,8 @@ const _vh = window.innerHeight - 40;
    于是混成「宽度用布局值、高度用固有值」的失真比例，
    导致 fitScale 偏大、图片被放大后裁掉下半截。
    改为：两者同时有效才用布局尺寸，否则一起退回固有尺寸。 */
+/* 强制一次回流，确保 clientWidth/Height 已经是 CSS 约束后的最终值 */
+void img.offsetWidth;
 const _hasLayout = (img.clientWidth > 0 && img.clientHeight > 0);
 const _layoutW = _hasLayout ? img.clientWidth : preload.naturalWidth;
 const _layoutH = _hasLayout ? img.clientHeight : preload.naturalHeight;
@@ -5491,7 +5872,9 @@ requestAnimationFrame(() => {
             zoomTransform.translateY = t.translateY;
         },
         () => applyZoomTransform(),
-        0.05
+        0.16   /* 原来是 0.05：滚轮停下时只走了约 30% 的路程，
+                  收尾一补就会“跳一大截”。0.16 下 120ms 内已走约 70%，
+                  再叠加 finish() 的短缓出，停手过渡才顺滑。 */
     );
     window._zoomSmoothScaler = smoothScaler;
     /* 超大图允许缩到「整图再小一档」，避免滚轮缩到头仍看不全 */
@@ -5546,11 +5929,20 @@ updateZoomInfo();
        相比原来线性 ±0.2，任何倍率下手感一致，
        且大图放到高倍率所需的滚动次数大幅减少。 */
     const WHEEL_ZOOM_STEP = 1.2;
+    /* ★ 滚轮停止后立即收尾：原来 smoothScaler 每帧只走剩余差值的 5%，停手后还会继续缓动约 1 秒。
+       这里做 120ms 防抖，滚轮停妥就把缩放瞬间对齐到当前目标（.set(target)），消除停手还在缩的拖尾。 */
+    let _wheelZoomTimer = null;
     overlay.addEventListener('wheel', function(e) {
         e.preventDefault();
         if (!smoothScaler) return;
         const factor = e.deltaY > 0 ? (1 / WHEEL_ZOOM_STEP) : WHEEL_ZOOM_STEP;
         smoothScaler.multiply(factor);
+        clearTimeout(_wheelZoomTimer);
+        _wheelZoomTimer = setTimeout(function () {
+            _wheelZoomTimer = null;
+            if (!smoothScaler) return;
+            if (typeof smoothScaler.finish === 'function') smoothScaler.finish();
+        }, 120);
     }, { passive: false });
 
     overlay.addEventListener('click', function(e) {
@@ -5652,6 +6044,8 @@ function getDefaultBgCard() {
         .getPropertyValue('--bg-card-default').trim();
     return v || '#282828';
 }
+/* ★ 默认进度色（默认皮肤）：RGB(28,144,200) */
+function getDefaultProgressColor() { return '#1C90C8'; }
 
 let _graphViewerWatchdog = null;
 
@@ -6241,6 +6635,7 @@ function saveOllamaParams() {
 
 function clearConversationHistory() {
   conversationHistory = [];
+  if (typeof clearCloudHistory === 'function') clearCloudHistory();
   updateHistoryCount();
   appendSystemMsg('🗑️ 对话历史已清空，开启新对话');
 }
@@ -6390,6 +6785,9 @@ function _handleProgressState(data) {
 
             if (mx > 0) {
                 runningPct = (v / mx) * 100;
+                /* ★ 步数显示：progress_state 没走 updateComfyUIProgress，这里也要更新 (3/20) */
+                const stepElP = document.getElementById('execStepCount');
+                if (stepElP) stepElP.textContent = '(' + Math.round(v) + '/' + Math.round(mx) + ')';
             }
 
             /* 记录正在运行的节点（取第一个 running，通常只有一个） */
@@ -6440,6 +6838,16 @@ function updateComfyUIProgress(value, max, percent, label) {
         _setExecBtnState('running');
     }
 
+    /* ★ 步数显示：在“中止”旁边显示 (当前步/总步数)，如 (3/20) */
+    const stepEl = document.getElementById('execStepCount');
+    if (stepEl) {
+        if (max && max > 0) {
+            stepEl.textContent = '(' + Math.round(value) + '/' + Math.round(max) + ')';
+        } else {
+            stepEl.textContent = '';
+        }
+    }
+
     if (!max || max === 0) {
         /* 未知总量：缓慢推进到 90%，避免看起来卡死 */
         _applyProgressPercent(Math.min(90, _progShown + 2));
@@ -6460,6 +6868,8 @@ function clearProgressBar() {
         fill.style.width = '0%';
         fill.dataset.fake = '';
     }
+    const stepElClear = document.getElementById('execStepCount');
+    if (stepElClear) stepElClear.textContent = '';
     hidePreprocessing();
     progressMsgElement = null;
     isProgressActive = false;
@@ -6685,6 +7095,36 @@ function applySettings(){
   const _onAccent = _L > 0.179 ? '#111111' : '#ffffff';
   document.documentElement.style.setProperty('--accent-on-color', _onAccent);
 
+  /* ★ 卡片底色的反向黑白（与 --accent-on-color 同一套亮度判断逻辑）：
+     卡片色亮 → 黑字；卡片色暗 → 白字。
+     用于弹窗中落在卡片底色上的文字/普通按钮（当前云端说明、切回 Ollama 等）。 */
+  const _cR = parseInt(bgCard.slice(1,3), 16);
+  const _cG = parseInt(bgCard.slice(3,5), 16);
+  const _cB = parseInt(bgCard.slice(5,7), 16);
+  const _cL = 0.2126 * _lin(_cR) + 0.7152 * _lin(_cG) + 0.0722 * _lin(_cB);
+  const _cardContrast = _cL > 0.179 ? '#111111' : '#f0f0f0';
+  document.documentElement.style.setProperty('--card-contrast', _cardContrast);
+
+  /* ★ 强调色按钮（图生图批处理 / 执行）的立体明暗：
+     底色 = 强调色 26% 混卡片色（与 #batchProcessBtn 的 background 一致），
+     高光/暗部按这个底色做同色系明暗 —— 与卡片边框同一套逻辑：
+     高光把混合色向白提亮（保留底色比例），暗部把混合色压暗。
+     之前用半透明白/黑叠在按钮背景上，而按钮背景本身偏亮，
+     左上高光几乎看不出来（只剩右下暗框）。 */
+  const _aR = parseInt(accent.slice(1,3), 16);
+  const _aG = parseInt(accent.slice(3,5), 16);
+  const _aB = parseInt(accent.slice(5,7), 16);
+  const _mixR = Math.round(_aR * 0.26 + _cR * 0.74);
+  const _mixG = Math.round(_aG * 0.26 + _cG * 0.74);
+  const _mixB = Math.round(_aB * 0.26 + _cB * 0.74);
+  const _mixL = 0.2126 * _lin(_mixR) + 0.7152 * _lin(_mixG) + 0.0722 * _lin(_mixB);
+    const _accLightAlpha = 0.04 + (1 - _mixL) * 0.03;
+  const _accDarkAlpha = 0.15 + _mixL * 0.07;
+  document.documentElement.style.setProperty('--accent-light',
+    'rgba(255,255,255,' + _accLightAlpha.toFixed(2) + ')');
+  document.documentElement.style.setProperty('--accent-dark',
+    'rgba(0,0,0,' + _accDarkAlpha.toFixed(2) + ')');
+
   /* ★ 进度色：执行/批处理按钮上那条橙色进度条的颜色
      ------------------------------------------------------------
      通过 CSS 变量 --progress-color 传递，按钮内的
@@ -6692,7 +7132,7 @@ function applySettings(){
      链路图也会读同一个键（progress_color），保持两边一致。 */
   const pEl = document.getElementById('progressColor');
   if (pEl) {
-    const pc = pEl.value || '#ff8c1a';
+    const pc = pEl.value || getDefaultProgressColor();
     document.documentElement.style.setProperty('--progress-color', pc);
     const pr = parseInt(pc.slice(1,3), 16) || 255;
     const pg = parseInt(pc.slice(3,5), 16) || 140;
@@ -6703,18 +7143,170 @@ function applySettings(){
   const accentBrightness = getColorBrightness(accent);
   const selectedText = accentBrightness < 128 ? '#ffffff' : '#1d1d1f';
   document.documentElement.style.setProperty('--selected-item-text', selectedText);
+  applyCardBorderTheme();
   updateTextColorByBrightness();
   saveSettings();
 }
 
+/* ★ 卡片边框主题：把下拉值映射成 body 上的 class（CSS 见 .border-bevel 区块） */
+function applyCardBorderTheme() {
+  const el = document.getElementById('cardBorderTheme');
+  const theme = (el && el.value) ? el.value : 'default';
+  document.body.classList.toggle('border-bevel', theme === 'bevel');
+  document.body.classList.toggle('border-corner', theme === 'corner');
+  document.body.classList.toggle('border-zh', theme === 'zh');
+  document.body.classList.toggle('border-flow', theme === 'flow');
+  if (theme === 'bevel') applyBevelColors();
+  applyCornerOrnaments(theme === 'corner' || theme === 'zh', theme === 'zh');
+  applyFlowBorder(theme === 'flow');
+}
+
+/* ★ 角花主题 · 中间主预览窗与对话窗的四角矢量装饰
+   直接引用 svg/ 目录里的 1517055.svg（不内联源码），用 CSS transform 依次旋转 90°。 */
+function applyCornerOrnaments(on, zh) {
+  /* 中央主预览窗 + 对话窗：
+     花卉主题 = 四角角饰 1517055.svg + 四边边花 1751088.svg；
+     中式主题 = 四角角饰 146341.svg（不带边花）。
+     ★ 对话窗本身是滚动容器（overflow-y:auto），装饰若挂在它内部会
+       跟着消息一起滚动，位置对不上气泡区。所以挂在 chatBox 的外层
+       .main-content-area（同尺寸、不滚动）上。 */
+  const cornerSrc = zh ? 'svg/146341.svg' : 'svg/1517055.svg';
+  const hosts = [];
+  /* 只在当前模式对应的容器上放装饰：对话模式→聊天外层，图像模式→预览窗
+     （否则两个都放会出现重复装饰/位置叠错） */
+  if ((window.uiMode || 'chat') === 'chat') {
+    const chatBox = document.querySelector('.chat-container');
+    if (chatBox) {
+      const outer = chatBox.parentElement;
+      if (outer) hosts.push({ host: outer, cls: 'chat-deco-host' });
+    }
+  } else {
+    const previewArea = document.querySelector('.image-preview-area');
+    if (previewArea) hosts.push({ host: previewArea, cls: 'preview-deco-host' });
+  }
+
+  document.querySelectorAll('.chat-deco-host, .preview-deco-host').forEach(function (h) {
+    h.querySelectorAll(':scope > .corner-deco, :scope > .edge-deco').forEach(function (n) { n.remove(); });
+    h.classList.remove('chat-deco-host', 'preview-deco-host');
+  });
+  if (!on) { applyCornerColor(); return; }
+
+  hosts.forEach(function (item) {
+    const host = item.host;
+    if (item.cls === 'chat-deco-host') {
+      /* 外层 main-content-area 必须能作为定位基准 */
+      if (getComputedStyle(host).position === 'static') host.style.position = 'relative';
+    }
+    host.classList.add(item.cls);
+    /* 四角角花 */
+    ['corner-tl', 'corner-tr', 'corner-br', 'corner-bl'].forEach(function (cls) {
+      const d = document.createElement('div');
+      d.className = 'corner-deco ' + cls;
+      const img = document.createElement('img');
+      img.src = cornerSrc;
+      img.alt = '';
+      img.setAttribute('aria-hidden', 'true');
+      d.appendChild(img);
+      host.appendChild(d);
+    });
+    /* 四边边花（顶部/底部各一条，左右各一条）—— 仅花卉主题，中式不带边花 */
+    if (!zh) ['edge-top', 'edge-bottom', 'edge-left', 'edge-right'].forEach(function (cls) {
+      const d = document.createElement('div');
+      d.className = 'edge-deco ' + cls;
+      const img = document.createElement('img');
+      img.src = 'svg/1751088.svg';
+      img.alt = '';
+      img.setAttribute('aria-hidden', 'true');
+      d.appendChild(img);
+      host.appendChild(d);
+    });
+    /* 左右边花未旋转时宽度取宿主高度，旋转 90° 后正好贴合竖边 */
+    const hh = host.clientHeight;
+    if (hh > 0) {
+      host.querySelectorAll(':scope > .edge-deco.edge-left img, :scope > .edge-deco.edge-right img')
+        .forEach(function (im) { im.style.width = hh + 'px'; });
+    }
+  });
+  applyCornerColor();
+}
+
+/* 窗口或面板尺寸变化时按新高度重设左右边花的宽度 */
+let _edgeDecoResizeBound = false;
+function _bindEdgeDecoResize() {
+  if (_edgeDecoResizeBound) return;
+  _edgeDecoResizeBound = true;
+  window.addEventListener('resize', function () {
+    if (!document.body.classList.contains('border-corner')
+        && !document.body.classList.contains('border-zh')) return;
+    document.querySelectorAll('.chat-deco-host, .preview-deco-host').forEach(function (host) {
+      const hh = host.clientHeight;
+      if (hh > 0) {
+        host.querySelectorAll(':scope > .edge-deco.edge-left img, :scope > .edge-deco.edge-right img')
+          .forEach(function (im) { im.style.width = hh + 'px'; });
+      }
+    });
+  });
+}
+_bindEdgeDecoResize();
+
+/* ★ 角饰颜色：按卡片色做反向黑白变化
+   卡片越暗 → 角饰越亮（50,50,50 → 180,180,180 区间），卡片越亮 → 角饰越暗。
+   实现：SVG 本身是黑色，filter: brightness(0) 压成纯黑后再 invert(v)。
+   黑目标 50/255，白目标 180/255，用 v = (target - 50)/130 表示从黑到白的比例。 */
+function applyCornerColor() {
+  const base = (bgCardColor && /^#[0-9a-f]{6}$/i.test(bgCardColor.value))
+    ? bgCardColor.value : '#282828';
+  const r = parseInt(base.slice(1, 3), 16);
+  const g = parseInt(base.slice(3, 5), 16);
+  const b = parseInt(base.slice(5, 7), 16);
+  /* 用 HSV 的 V（max(r,g,b)/255）判断卡片深浅：
+     纯中性灰 #282828 → V=0.157，反向后角饰接近白（≈179）；
+     纯白卡片 → V=1，角饰落到 50。 */
+  const v = Math.max(r, g, b) / 255;
+  const darkTarget = 50, lightTarget = 180;
+  const target = darkTarget + (1 - v) * (lightTarget - darkTarget);
+  const t = (target - darkTarget) / (lightTarget - darkTarget);
+  document.documentElement.style.setProperty('--corner-inv', t.toFixed(3));
+}
+/* ★ 流光主题：仅靠 CSS 动画驱动，这里在切换主题时确保 ::after 动画不被浏览器暂停 */
+function applyFlowBorder(on) {
+  document.body.classList.toggle('border-flow', !!on);
+}
+/**
+ * 根据当前卡片色（bgCardColor）计算立体边框的高光 / 暗部色。
+ * 规则：只做同色系的明暗变化（把卡片色往白/黑按固定比例混合），
+ * 而不是直接叠加纯白/纯黑 —— 这样卡片色越暗，高光也仍然带色，
+ * 不会变成一片刺眼的白；暗部同理不会压成死黑。
+ */
+function applyBevelColors() {
+  // 改用「半透明白/黑」叠加：无论卡片色深浅都能看到明暗变化，
+  // 也不会因为某个计算路径没跑到而变成和卡片色一样的实色（之前就是这个问题）。
+  const base = (bgCardColor && /^#[0-9a-f]{6}$/i.test(bgCardColor.value))
+    ? bgCardColor.value : '#282828';
+  const r = parseInt(base.slice(1, 3), 16);
+  const g = parseInt(base.slice(3, 5), 16);
+  const b = parseInt(base.slice(5, 7), 16);
+  const lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+  // 深色卡片高光给足白、浅色卡片少给；暗部反之
+  const lightAlpha = 0.045 + (1 - lum) * 0.035;   // 0.045 ~ 0.08
+  const darkAlpha = 0.17 + lum * 0.08;          // 0.17 ~ 0.25
+  document.documentElement.style.setProperty('--bevel-light',
+    'rgba(255,255,255,' + lightAlpha.toFixed(2) + ')');
+  document.documentElement.style.setProperty('--bevel-dark',
+    'rgba(0,0,0,' + darkAlpha.toFixed(2) + ')');
+}
+
 function saveSettings(){
   const _pEl = document.getElementById('progressColor');
+  const _bEl = document.getElementById('cardBorderTheme');
   const config = {
     bgMainColor: bgMainColor.value,
     bgCardColor: bgCardColor.value,
     accentColor: accentColor.value,
     /* ★ 进度色（链路图也读这一项，见 HOME_APPEARANCE_KEY） */
-    progressColor: (_pEl && _pEl.value) ? _pEl.value : '#ff8c1a'
+    progressColor: (_pEl && _pEl.value) ? _pEl.value : getDefaultProgressColor(),
+    /* ★ 卡片边框主题：default=简洁 / bevel=立体 / corner=花卉 / flow=流光 / zh=中式 */
+    cardBorderTheme: (_bEl && _bEl.value) ? _bEl.value : 'default'
   };
   localStorage.setItem("ollama-vision-appearance", JSON.stringify(config));
 }
@@ -6725,11 +7317,13 @@ function loadSettings(){
 
   const saved = localStorage.getItem("ollama-vision-appearance");
   const _pEl = document.getElementById('progressColor');
+  const _bEl = document.getElementById('cardBorderTheme');
   if(!saved) {
     if (bgMainColor) bgMainColor.value = getDefaultBgMain();
     if (bgCardColor) bgCardColor.value = getDefaultBgCard();
     if (accentColor) accentColor.value = getDefaultAccent();
-    if (_pEl) _pEl.value = '#ff8c1a';
+    if (_pEl) _pEl.value = getDefaultProgressColor();
+    if (_bEl) _bEl.value = 'bevel';
     applySettings();
     return;
   }
@@ -6737,7 +7331,8 @@ function loadSettings(){
   if (bgMainColor) bgMainColor.value = config.bgMainColor || getDefaultBgMain();
   if (bgCardColor) bgCardColor.value = config.bgCardColor || getDefaultBgCard();
   if (accentColor) accentColor.value = config.accentColor || getDefaultAccent();
-  if (_pEl) _pEl.value = (/^#[0-9a-f]{6}$/i.test(config.progressColor || '')) ? config.progressColor : '#ff8c1a';
+  if (_pEl) _pEl.value = (/^#[0-9a-f]{6}$/i.test(config.progressColor || '')) ? config.progressColor : getDefaultProgressColor();
+  if (_bEl) _bEl.value = (config.cardBorderTheme === 'bevel' || config.cardBorderTheme === 'corner' || config.cardBorderTheme === 'flow' || config.cardBorderTheme === 'zh') ? config.cardBorderTheme : 'default';
   applySettings();
 }
 
@@ -6746,20 +7341,15 @@ function resetSettings() {
   if (bgMainColor) bgMainColor.value = getDefaultBgMain();
   if (bgCardColor) bgCardColor.value = getDefaultBgCard();
   if (accentColor) accentColor.value = getDefaultAccent();
-  { const _p = document.getElementById('progressColor'); if (_p) _p.value = '#ff8c1a'; }
+  { const _p = document.getElementById('progressColor'); if (_p) _p.value = getDefaultProgressColor(); }
+  { const _b = document.getElementById('cardBorderTheme'); if (_b) _b.value = 'bevel'; }
   applySettings();
   saveSettings();
   resetPanelLayout();
   localStorage.removeItem(SCHEMES_STORAGE_KEY);
   document.querySelectorAll('.scheme-btn').forEach(btn => {
     const id = btn.dataset.scheme;
-    if (id === '1') {
-      btn.textContent = '默认皮肤';
-    } else if (id === '2') {
-      btn.textContent = '保存皮肤1';
-    } else if (id === '3') {
-      btn.textContent = '保存皮肤2';
-    }
+    btn.textContent = '保存皮肤' + id;
     btn.classList.remove('active-scheme');
     btn.style.background = '#3a3a3e';
     btn.style.color = '#ffffff';
@@ -6767,6 +7357,7 @@ function resetSettings() {
     btn.style.borderWidth = '1px';
   });
   appendSystemMsg("🔄 已恢复默认外观并清除所有配色方案");
+  updateSchemeButtons();
 }
 
 /* ============================================================
@@ -6801,7 +7392,7 @@ function setSettingsPanelPosition() {
   /* 垂直：优先放在按钮下方，空间不够就放到上方 */
   const spaceBelow = vh - r.bottom - gap - 12;
   const spaceAbove = r.top - gap - 12;
-  const panelH = Math.min(panel.scrollHeight || 480, vh * 0.6);
+  const panelH = Math.min(panel.scrollHeight || 480, vh * 0.8);
   if (spaceBelow >= panelH || spaceBelow >= spaceAbove) {
     panel.style.top = (r.bottom + gap) + 'px';
     panel.style.bottom = 'auto';
@@ -6876,6 +7467,9 @@ document.addEventListener('click', function(e) {
 
     const pInp = document.getElementById('progressColor');
     if (pInp) pInp.addEventListener('input', function () { applySettings(); saveSettings(); });
+
+    const borderSel = document.getElementById('cardBorderTheme');
+    if (borderSel) borderSel.addEventListener('change', function () { applySettings(); saveSettings(); });
   }
 
   if (document.readyState === 'loading') {
@@ -9120,6 +9714,10 @@ function renderModelMenu() {
             e.preventDefault();
             e.stopPropagation();
             setSelectedModel(name);
+            // ★ 选了 Ollama 模型 = 明确要用本地模型：退出云端模式
+            if (typeof isCloudActive === 'function' && isCloudActive()) {
+                setCloudSelection(null);
+            }
             closeModelMenu();
         });
         menu.appendChild(item);
@@ -9432,6 +10030,13 @@ async function loadModelIntoGpu(){
   const model = getSelectedModel();
   if(!model){ appendSystemMsg("⚠️ 请在下拉框选择模型"); return; }
 
+  // ★ 点了「Ollama模型」= 选择 Ollama 作为当前对话后端：退出云端模式。
+  //   否则云端选择会一直优先，加载了 Ollama 也仍然走云端（容易误会）。
+  if (typeof isCloudActive === 'function' && isCloudActive()) {
+    setCloudSelection(null);
+    appendSystemMsg('☁️ 已切回本地 Ollama 模型：「' + model + '」（云端模型已取消）');
+  }
+
   // ★ 小显存模式：加载前先清理 ComfyUI 占用
   await ensureComfyReleasedForOllama();
 
@@ -9686,9 +10291,15 @@ async function checkModelLoaded(modelName) {
 
 async function sendChat(){
   const prompt = promptInput.value.trim();
-  const model = getSelectedModel();
   if(!prompt) return;
 
+  // ★ 云端模型分支：完全走 OpenAI 兼容接口，不需要本地 Ollama 驻留模型
+  if (isCloudActive()) {
+    await sendCloudChat(prompt);
+    return;
+  }
+
+  const model = getSelectedModel();
   const isLoaded = await checkModelLoaded(model);
   if (!isLoaded) {
     appendSystemMsg("❌ 无语言模型，请点击顶部「加载模型」按钮加载后再发送提问");
@@ -9763,6 +10374,677 @@ async function sendChat(){
   if (autoClearInput) { promptInput.value = ""; }
   promptInput.focus();
 }
+
+/* ============================================================
+ * ★ 云端模型（OpenAI 兼容 API）
+ *   - 通过本地缩略图代理（8192）转发，API Key 存在代理侧 cloud-models.json / 内存
+ *   - 选择后顶栏按钮高亮，对话模式直接走云端，支持看图（image_url）
+ *   - 本地 Ollama 流程完全不受影响：再次打开弹窗点「切回 Ollama」即恢复
+ * ============================================================ */
+const CLOUD_PROXY_BASE = (function(){
+  // 与缩略图代理同源：页面在 8192 加载则用同源，否则默认 127.0.0.1:8192
+  try {
+    if (location.port === '8192') return location.origin;
+  } catch (e) {}
+  return 'http://127.0.0.1:8192';
+})();
+const CLOUD_SELECTION_KEY = 'cloud_model_selection';
+const CLOUD_PROVIDER_FIELDS_KEY = 'cloud_provider_fields';
+const CLOUD_COMBO_KEY = 'cloud_combo_id';
+const CLOUD_BACKUP_KEY = 'cloud_model_backup';
+
+let cloudProviders = [];        // 来自代理 GET /cloud/config
+let cloudSelection = null;      // { provider, model, label, vision, ... } 或 null
+let cloudSelectionRestored = false;
+let cloudProviderFields = {};   // { providerId: { baseUrl } } 前端可编辑的地址
+let cloudCombos = [];           // 拼装出来的模型组合
+
+function loadJson(key, fallback) {
+  try {
+    const v = JSON.parse(localStorage.getItem(key) || 'null');
+    return v == null ? fallback : v;
+  } catch (e) { return fallback; }
+}
+
+/* 可选模型清单：只收录「支持看图」的大模型（小模型本地部署即可，纯文本模型对主页无用） */
+const CLOUD_MODEL_CATALOG = [
+  {
+    id: 'zhipu', name: '智谱 BigModel', baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
+    models: [
+      { model: 'glm-4.6v-flash', label: 'GLM-4.6V-Flash', vision: true, free: true, desc: '支持看图，官方免费，200K 上下文' },
+    ]
+  },
+  {
+    id: 'dashscope', name: '阿里云百炼（千问）', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    models: [
+      { model: 'qwen-vl-plus', label: 'qwen-vl-plus', vision: true, free: false, desc: '看图/OCR（新用户每月免费额度）' },
+      { model: 'qwen-vl-max', label: 'qwen-vl-max', vision: true, free: false, desc: '看图/OCR 旗舰' },
+    ]
+  },
+  {
+    id: 'ark', name: '火山方舟（豆包）', baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
+    models: [
+      { model: 'doubao-1-5-vision-pro-32k', label: 'Doubao 1.5 Vision Pro', vision: true, free: false, desc: '看图/OCR（需方舟 API Key，模型可填接入点 ID）' },
+    ]
+  },
+  {
+    id: 'openrouter', name: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1',
+    models: [
+      { model: 'google/gemini-2.5-flash', label: 'Gemini 2.5 Flash', vision: true, free: false, desc: '看图/多模态（按量付费）' },
+      { model: 'qwen/qwen2.5-vl-72b-instruct', label: 'Qwen2.5-VL-72B', vision: true, free: false, desc: '看图/OCR（按量付费）' },
+    ]
+  },
+];
+
+/* 云端历史（带图片的 content 是数组，按需裁剪以避免 localStorage 过大） */
+let cloudHistory = [];
+let _lastUserImagesForRetry = null;
+
+function isCloudActive() {
+  return !!(cloudSelection && cloudSelection.provider && cloudSelection.model);
+}
+
+function getCloudProvider(id) {
+  return (cloudProviders || []).find(p => p.id === id) || null;
+}
+
+/* ---------- 选择状态 ---------- */
+function loadCloudSelection() {
+  cloudSelection = loadJson(CLOUD_SELECTION_KEY, null);
+  cloudProviderFields = loadJson(CLOUD_PROVIDER_FIELDS_KEY, {});
+  cloudCombos = [];
+  if (!cloudSelection) return;
+  // 兼容旧版只存 provider+model 的情况
+  const p = CLOUD_MODEL_CATALOG.find(x => x.id === cloudSelection.provider);
+  if (!cloudSelection.label && p) {
+    const m = (p.models || []).find(m => m.model === cloudSelection.model);
+    if (m) {
+      cloudSelection.label = m.label;
+      cloudSelection.vision = m.vision;
+    }
+  }
+  if (cloudSelection.model) cloudSelection.model = getCloudModelId(cloudSelection.provider, cloudSelection.model);
+}
+
+function saveCloudSelection() {
+  if (cloudSelection) {
+    try { localStorage.setItem(CLOUD_SELECTION_KEY, JSON.stringify(cloudSelection)); } catch (e) {}
+  } else {
+    try { localStorage.removeItem(CLOUD_SELECTION_KEY); } catch (e) {}
+  }
+}
+
+/* DashScope 等部分平台不接受带 p:free 后缀的 id，按提供方修正 */
+function getCloudModelId(providerId, model) {
+  return model;
+}
+
+function applyCloudSelectionToUI() {
+  const btn = document.getElementById('cloudModelBtn');
+  const label = document.getElementById('cloudModelBtnLabel');
+  if (!btn || !label) return;
+  if (isCloudActive()) {
+    label.textContent = '云端: ' + (cloudSelection.label || cloudSelection.model);
+    btn.classList.add('btn-cloud-active');
+    btn.title = '当前使用云端模型：' + cloudSelection.label + '（点击更换/切回 Ollama）';
+  } else {
+    label.textContent = '云端模型';
+    btn.classList.remove('btn-cloud-active');
+    btn.title = '选择云端模型（OpenAI 兼容 API，支持看图）';
+  }
+}
+
+function setCloudSelection(sel) {
+  const wasActive = isCloudActive();
+  cloudSelection = sel ? Object.assign({}, sel) : null;
+  saveCloudSelection();
+  applyCloudSelectionToUI();
+  if (sel) {
+    appendSystemMsg('☁️ 已切换到云端模型：' + (sel.label || sel.model) + (sel.vision ? '（支持看图）' : '（纯文本）'));
+    // 保险：把上一轮 Ollama 模型备份，方便切换回来
+    try {
+      const cur = getSelectedModel();
+      if (cur) localStorage.setItem(CLOUD_BACKUP_KEY, cur);
+    } catch (e) {}
+    const models = CLOUD_MODEL_CATALOG;
+    if (!cloudSelection.comboId) {
+      // 未从组合列表选择也允许
+    }
+    cloudHistory = [];
+    updateHistoryCount();
+  } else if (wasActive) {
+    appendSystemMsg('☁️ 已退出云端模型，回到本地 Ollama（当前模型：' + (getSelectedModel() || '未选择') + '）');
+    cloudHistory = [];
+    updateHistoryCount();
+  }
+}
+
+/* ---------- 弹窗 ---------- */
+function openCloudModelModal() {
+  const bd = document.getElementById('cloudModalBackdrop');
+  if (!bd) return;
+  bd.classList.add('open');
+  renderCloudModal();
+  refreshCloudConfig();
+}
+
+function closeCloudModelModal() {
+  const bd = document.getElementById('cloudModalBackdrop');
+  if (bd) bd.classList.remove('open');
+}
+
+function getCloudKeyInfo(providerId) {
+  const p = getCloudProvider(providerId);
+  return {
+    configured: !!(p && p.hasKey) || !!loadJson('cloud_key_local', {})[providerId],
+    masked: (p && p.keyMasked) || '****'
+  };
+}
+
+function renderCloudModal() {
+  const groups = document.getElementById('cloudModalGroups');
+  if (!groups) return;
+  groups.innerHTML = '';
+  const cur = document.getElementById('cloudCurrentState');
+  if (cur) {
+    if (isCloudActive()) {
+      cur.style.display = 'block';
+      cur.textContent = '● 当前云端：' + (cloudSelection.label || cloudSelection.model) + '（' + cloudSelection.provider + '）'
+        + (cloudSelection.vision ? ' · 支持看图' : ' · 纯文本');
+    } else {
+      cur.style.display = 'none';
+    }
+  }
+
+  CLOUD_MODEL_CATALOG.forEach(cat => {
+    const keyInfo = getCloudKeyInfo(cat.id);
+    const group = document.createElement('div');
+    group.className = 'cloud-group';
+    const title = document.createElement('div');
+    title.className = 'cloud-group-title';
+    title.innerHTML = cat.name + (keyInfo.configured ? '<span class="badge">已配置</span>' : '<span class="badge badge-warn">未配置 Key</span>');
+    group.appendChild(title);
+    if ((cat.models || []).filter(m => !m.hidden).length > 1) {
+      const sub = document.createElement('div');
+      sub.className = 'cloud-group-sub';
+      sub.textContent = '同一提供方共用一套 Key 配置（只在第一张卡片下方配置一次）';
+      group.appendChild(sub);
+    }
+
+    const cards = document.createElement('div');
+    cards.className = 'cloud-cards';
+
+    // ★ 一个提供方只有一套配置（同一家的 Key/Base URL 通用），
+    //   配置行只渲染一次，挂在第一张卡片下面；其余模型只保留「使用」按钮
+    (cat.models || []).filter(m => !m.hidden).forEach((m, idx) => {
+      const card = document.createElement('div');
+      card.className = 'cloud-card';
+      const selected = isCloudActive() && cloudSelection.provider === cat.id
+        && cloudSelection.model === getCloudModelId(cat.id, m.model);
+      if (selected) card.classList.add('selected');
+
+      const name = document.createElement('div');
+      name.className = 'cloud-card-name';
+      name.textContent = m.label;
+      card.appendChild(name);
+
+      const desc = document.createElement('div');
+      desc.className = 'cloud-card-desc';
+      desc.textContent = m.desc || '';
+      card.appendChild(desc);
+
+      // 目录里的模型都已支持看图且免费/可用，不再显示「支持看图」「免费档」标签
+      const tags = document.createElement('div');
+      tags.className = 'cloud-card-tags';
+      card.appendChild(tags);
+
+      const actions = document.createElement('div');
+      actions.className = 'cloud-card-actions';
+      const useBtn = document.createElement('button');
+      useBtn.className = 'use';
+      useBtn.textContent = '使用';
+      useBtn.onclick = () => {
+        const keyInfo2 = getCloudKeyInfo(cat.id);
+        if (!keyInfo2.configured) {
+          appendSystemMsg('⚠️ 「' + cat.name + '」还没有 API Key：点下方「配置」，粘贴从官网申请的 Key 并保存，再点「使用」。');
+          toggleCloudConfig(cat.id, true);
+          return;
+        }
+        setCloudSelection({
+          provider: cat.id, model: getCloudModelId(cat.id, m.model),
+          label: m.label, vision: !!m.vision
+        });
+        renderCloudModal();
+      };
+      actions.appendChild(useBtn);
+
+      // 只有第一张卡片带「配置」按钮
+      if (idx === 0) {
+        const cfgBtn = document.createElement('button');
+        cfgBtn.textContent = '配置';
+        cfgBtn.onclick = () => toggleCloudConfig(cat.id);
+        actions.appendChild(cfgBtn);
+      }
+      card.appendChild(actions);
+
+      // 配置行：整个提供方只渲染一次
+      if (idx === 0) {
+        const cfgRow = document.createElement('div');
+        cfgRow.className = 'cloud-config-row' + (cloudConfigOpen[cat.id] ? ' open' : '');
+        cfgRow.id = 'cloudCfg_' + cat.id;
+        const fields = cloudProviderFields[cat.id] || {};
+        const baseUrlInput = document.createElement('input');
+        baseUrlInput.type = 'text';
+        baseUrlInput.placeholder = 'Base URL';
+        baseUrlInput.value = fields.baseUrl || cat.baseUrl;
+        const keyInput = document.createElement('input');
+        keyInput.type = 'password';
+        keyInput.placeholder = keyInfo.configured ? ('已保存 ' + keyInfo.masked + '（留空保持不变）') : 'API Key';
+        const saveBtn = document.createElement('button');
+        saveBtn.textContent = '保存';
+        saveBtn.onclick = async () => {
+          const base = baseUrlInput.value.trim() || cat.baseUrl;
+          const key = keyInput.value.trim();
+          // 没填 Key 时直接提示，避免「保存了但没 Key」的误会
+          if (!key && !keyInfo.configured) {
+            appendSystemMsg('⚠️ 还没填 API Key：请到「' + cat.name + '」平台申请 Key，粘贴到右侧输入框后再点保存。');
+            keyInput.focus();
+            return;
+          }
+          const res = await cloudConfigSave(cat.id, base, key);
+          if (res.ok) {
+            appendSystemMsg('✅ 已保存 ' + cat.name + ' 配置' + (key ? '（Key 已保存）' : '（沿用已保存的 Key）'));
+            keyInput.value = '';
+            await refreshCloudConfig();
+            toggleCloudConfig(cat.id, false);
+            renderCloudModal();
+          } else {
+            appendSystemMsg('❌ 保存失败：' + (res.error || '未知错误'));
+          }
+        };
+        const clearBtn = document.createElement('button');
+        clearBtn.textContent = '清除Key';
+        clearBtn.onclick = async () => {
+          const res = await cloudConfigSave(cat.id, null, null, true);
+          if (res.ok) {
+            appendSystemMsg('🧹 已清除 ' + cat.name + ' 的 Key');
+            await refreshCloudConfig();
+            renderCloudModal();
+          }
+        };
+        cfgRow.appendChild(baseUrlInput);
+        cfgRow.appendChild(keyInput);
+        const btnRow = document.createElement('div');
+        btnRow.className = 'cloud-config-btns';
+        btnRow.appendChild(saveBtn);
+        btnRow.appendChild(clearBtn);
+        cfgRow.appendChild(btnRow);
+        card.appendChild(cfgRow);
+      }
+
+      cards.appendChild(card);
+    });
+    group.appendChild(cards);
+    groups.appendChild(group);
+  });
+
+  // 组合列表（如果之前用云端组合刷新过）
+  if (cloudCombos.length) {
+    const group = document.createElement('div');
+    group.className = 'cloud-group';
+    const title = document.createElement('div');
+    title.className = 'cloud-group-title';
+    title.textContent = '自由组合（自定义）';
+    group.appendChild(title);
+    const cards = document.createElement('div');
+    cards.className = 'cloud-cards';
+    cloudCombos.forEach(c => {
+      const card = document.createElement('div');
+      card.className = 'cloud-card';
+      const name = document.createElement('div');
+      name.className = 'cloud-card-name';
+      name.textContent = c.label;
+      card.appendChild(name);
+      const desc = document.createElement('div');
+      desc.className = 'cloud-card-desc';
+      desc.textContent = c.desc;
+      card.appendChild(desc);
+      const actions = document.createElement('div');
+      actions.className = 'cloud-card-actions';
+      const useBtn = document.createElement('button');
+      useBtn.className = 'use';
+      useBtn.textContent = '使用';
+      useBtn.onclick = () => {
+        setCloudSelection({ provider: c.provider, model: c.model, label: c.label, vision: !!c.vision, comboId: c.id });
+        renderCloudModal();
+      };
+      actions.appendChild(useBtn);
+      card.appendChild(actions);
+      cards.appendChild(card);
+    });
+    group.appendChild(cards);
+    groups.appendChild(group);
+  }
+
+  // 底部状态：当前云端 / 本地 Ollama
+  const footer = document.getElementById('cloudFooterState');
+  if (footer) {
+    footer.textContent = isCloudActive()
+      ? '当前：云端 ' + (cloudSelection.label || cloudSelection.model)
+      : '当前：本地 Ollama' + (getSelectedModel() ? '（' + getSelectedModel() + '）' : '');
+  }
+}
+
+let cloudConfigOpen = {};
+function toggleCloudConfig(providerId, force) {
+  cloudConfigOpen[providerId] = (force !== undefined) ? !!force : !cloudConfigOpen[providerId];
+  const row = document.getElementById('cloudCfg_' + providerId);
+  if (row) row.classList.toggle('open', cloudConfigOpen[providerId]);
+}
+
+async function refreshCloudConfig() {
+  try {
+    const r = await fetch(CLOUD_PROXY_BASE + '/cloud/config', { method: 'GET' });
+    if (r.ok) {
+      const data = await r.json();
+      cloudProviders = Array.isArray(data.providers) ? data.providers : [];
+      // 用服务端保存的 baseUrl 回填（只回填用户改过的）
+      cloudProviders.forEach(p => {
+        const f = cloudProviderFields[p.id];
+        if (f && f.baseUrl === undefined && p.baseUrl) f.baseUrl = p.baseUrl;
+      });
+    }
+  } catch (e) { /* 代理没启动时忽略 */ }
+  renderCloudModal();
+}
+
+async function cloudConfigSave(providerId, baseUrl, apiKey, clearKey) {
+  const body = { id: providerId };
+  if (baseUrl !== null && baseUrl !== undefined) body.baseUrl = baseUrl;
+  if (apiKey !== null && apiKey !== undefined) body.apiKey = apiKey;
+  if (clearKey) body.clearKey = true;
+  // OpenRouter 官方建议带 HTTP-Referer / X-Title 头（部分模型要求）
+  if (providerId === 'openrouter' && !body.extraHeaders) {
+    body.extraHeaders = { 'HTTP-Referer': 'http://127.0.0.1:8080', 'X-Title': 'BlueBox-UI' };
+  }
+  try {
+    const r = await fetch(CLOUD_PROXY_BASE + '/cloud/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    if (!r.ok) {
+      const t = await r.text();
+      return { ok: false, error: 'HTTP ' + r.status + ' ' + t.slice(0, 200) };
+    }
+    const data = await r.json();
+    if (data.providers) {
+      cloudProviders = data.providers;
+      data.providers.forEach(p => { cloudProviderFields[p.id] = Object.assign({}, cloudProviderFields[p.id] || {}, { baseUrl: p.baseUrl }); });
+      saveCloudProviderFields();
+      if (Array.isArray(data.combos)) cloudCombos = data.combos;
+    }
+    return { ok: true, data };
+  } catch (err) {
+    return { ok: false, error: '本地代理 8192/8189 未启动？' + (err && err.message || '') };
+  }
+}
+
+function saveCloudProviderFields() {
+  // baseUrl 只是界面回填，不含密钥；密钥只在服务端
+  try { localStorage.setItem(CLOUD_PROVIDER_FIELDS_KEY, JSON.stringify(cloudProviderFields)); } catch (e) {}
+}
+
+/* ---------- 对话（云端） ---------- */
+function buildCloudMessages(imageB64) {
+  const msgs = [];
+  cloudHistory.forEach(m => {
+    if (m && (m.role === 'user' || m.role === 'assistant')) {
+      msgs.push({ role: m.role, content: m.content });
+    }
+  });
+  if (imageB64) {
+    const lastUser = msgs[msgs.length - 1];
+    if (lastUser && lastUser.role === 'user') {
+      const parts = [];
+      if (lastUser.content) parts.push({ type: 'text', text: lastUser.content });
+      let url = imageB64;
+      if (!/^data:/.test(url)) url = 'data:image/png;base64,' + url;
+      parts.push({ type: 'image_url', image_url: { url: url } });
+      lastUser.content = parts;
+    }
+  }
+  return msgs;
+}
+
+function setCloudStreamMessage(text) {
+  let box = document.getElementById('cloudStreamMsg');
+  if (!box) {
+    const chatBox = document.getElementById('chatBox');
+    box = document.createElement('div');
+    box.id = 'cloudStreamMsg';
+    box.className = 'msg-assist';
+    box.style.whiteSpace = 'pre-wrap';
+    chatBox.appendChild(box);
+  }
+  box.textContent = text;
+  const chatBox = document.getElementById('chatBox');
+  chatBox.scrollTop = chatBox.scrollHeight;
+}
+
+function clearCloudStreamMessage() {
+  const box = document.getElementById('cloudStreamMsg');
+  if (box) box.remove();
+}
+
+/* 云端历史在「新对话」时应一并清空，避免上下文错位 */
+function clearCloudHistory() {
+  cloudHistory = [];
+  updateHistoryCount();
+}
+
+/* 把当前预览图（图库预览窗）转成可发给云端的 base64，并按提供方设置压缩 */
+async function shrinkDataUrlForCloud(dataUrl, maxEdge) {
+  return new Promise((resolve) => {
+    try {
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const scale = Math.min(1, maxEdge / Math.max(img.naturalWidth, img.naturalHeight));
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+          canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+          const ctx = canvas.getContext('2d');
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          resolve(canvas.toDataURL('image/jpeg', 0.85));
+        } catch (e) { resolve(dataUrl); }
+      };
+      img.onerror = () => resolve(dataUrl);
+      img.src = dataUrl;
+    } catch (e) { resolve(dataUrl); }
+  });
+}
+
+async function getCloudImageDataUrl() {
+  const previewItem = (galleryPreviewIndex >= 0 && imageLibrary[galleryPreviewIndex]) ? imageLibrary[galleryPreviewIndex] : null;
+  if (!previewItem || !previewItem.base64) return null;
+  let b64 = previewItem.base64;
+  const prov = getCloudProvider(cloudSelection.provider) || {};
+  const maxInput = parseInt(prov.maxInput || 1024, 10) || 1024;
+  // 只在图库预览图明显大于压缩上限时才压缩
+  const shouldCompress = (prov.smart !== false) && (b64.length > Math.round(maxInput * maxInput * 0.9));
+  if (shouldCompress) {
+    try {
+      const out = await shrinkDataUrlForCloud(b64, maxInput);
+      if (out && out.length > 1000 && out.length < b64.length) b64 = out;
+    } catch (e) { /* 压缩失败就用原图 */ }
+  }
+  return b64;
+}
+
+async function sendCloudChat(prompt) {
+  const sel = cloudSelection;
+  if (!sel || !sel.provider || !sel.model) {
+    appendSystemMsg('❌ 未选择云端模型');
+    return;
+  }
+  const imageB64 = await getCloudImageDataUrl();
+  const hasImage = !!imageB64;
+  if (hasImage && !sel.vision) {
+    appendSystemMsg('⚠️ 当前云端模型（' + (sel.label || sel.model) + '）是纯文本模型，不支持看图。请换用带「支持看图」标记的模型。');
+    return;
+  }
+  // ★ 每个请求用唯一的流式气泡，不再复用 id='cloudStreamMsg'：
+  //   旧实现把上一轮的回答气泡和本轮占位都放在同一个 id 上，
+  //   下一轮开始时 clearCloudStreamMessage() 会把上一轮的回答从 DOM 里删掉。
+  const userMsg = { role: 'user', content: prompt };
+  cloudHistory.push(userMsg);
+
+  appendMsg('user', prompt + (hasImage ? '\n[附：当前预览图]' : ''));
+  if (autoClearInput) promptInput.value = '';
+  promptInput.focus();
+
+  const maxTurns = ollamaConfig.maxTurns || 0;
+  const maxMsgs = maxTurns === 0 ? 1 : maxTurns * 2;
+  while (cloudHistory.length > maxMsgs) cloudHistory.shift();
+
+  const messages = buildCloudMessages(imageB64);
+
+  // 显示占位气泡（独立元素，只有它自己在本轮结束/出错时被移除）
+  const placeholder = document.createElement('div');
+  placeholder.id = 'cloudStreamMsg_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
+  placeholder.className = 'msg-assist';
+  placeholder.style.whiteSpace = 'pre-wrap';
+  placeholder.textContent = '云端生成中…';
+  const chatBox = document.getElementById('chatBox');
+  chatBox.appendChild(placeholder);
+  chatBox.scrollTop = chatBox.scrollHeight;
+
+  const body = {
+    provider: sel.provider,
+    model: sel.model,
+    messages: messages,
+    stream: true
+  };
+
+  let assistantText = '';
+  let finished = false;
+  try {
+    const resp = await fetch(CLOUD_PROXY_BASE + '/cloud/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    if (!resp.ok) {
+      let errText = '';
+      try { errText = await resp.text(); } catch (e) {}
+      if (placeholder.parentNode) placeholder.parentNode.removeChild(placeholder);
+      appendSystemMsg('❌ 云端请求失败（HTTP ' + resp.status + '）：' + (errText || '').slice(0, 400));
+      // 回滚本轮用户消息，避免上下文错位
+      const idx = cloudHistory.lastIndexOf(userMsg);
+      if (idx >= 0) cloudHistory.splice(idx, 1);
+      return;
+    }
+    if (!resp.body) {
+      // 不支持流式时退化为一次性读取
+      const data = await resp.json();
+      const text = (data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content) || '';
+      if (text) {
+        if (placeholder.parentNode) placeholder.parentNode.removeChild(placeholder);
+        appendMsg('assist', text);
+        cloudHistory.push({ role: 'assistant', content: text });
+        if (maxTurns === 0) cloudHistory = [];
+        updateHistoryCount();
+        return;
+      }
+    }
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let buf = '';
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      let idx;
+      while ((idx = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, idx).trim();
+        buf = buf.slice(idx + 1);
+        if (!line) continue;
+        if (line.startsWith(':')) continue;      // SSE 注释
+        const payloadStr = line.startsWith('data:') ? line.slice(5).trim() : line;
+        if (payloadStr === '[DONE]') { finished = true; continue; }
+        try {
+          const obj = JSON.parse(payloadStr);
+          if (obj.error) {
+            appendSystemMsg('❌ 云端返回错误：' + (obj.error.message || JSON.stringify(obj.error)));
+            continue;
+          }
+          const choice = obj.choices && obj.choices[0];
+          const delta = choice && choice.delta && choice.delta.content;
+          if (delta) {
+            assistantText += delta;
+            placeholder.textContent = assistantText;
+            chatBox.scrollTop = chatBox.scrollHeight;
+          }
+        } catch (e) { /* 忽略不完整分片 */ }
+      }
+    }
+    if (assistantText) {
+      placeholder.textContent = assistantText;
+      cloudHistory.push({ role: 'assistant', content: assistantText });
+      if (maxTurns === 0) cloudHistory = [];
+      // 给消息加「复制回答」按钮（与本地一致）
+      addAssistButtons(placeholder, assistantText);
+      updateHistoryCount();
+    } else if (!finished) {
+      if (placeholder.parentNode) placeholder.parentNode.removeChild(placeholder);
+      appendSystemMsg('❌ 云端没有返回内容');
+    } else {
+      if (placeholder.parentNode) placeholder.parentNode.removeChild(placeholder);
+    }
+  } catch (err) {
+    if (placeholder.parentNode) placeholder.parentNode.removeChild(placeholder);
+    appendSystemMsg('❌ 云端请求异常：' + (err && err.message ? err.message : err));
+  }
+}
+
+function addAssistButtons(div, text) {
+  const btnContainer = document.createElement('div');
+  btnContainer.className = 'msg-buttons';
+  const copyBtn = document.createElement('button');
+  copyBtn.className = 'btn btn-set-prompt';
+  copyBtn.innerText = '复制回答';
+  copyBtn.onclick = function () {
+    navigator.clipboard.writeText(text).catch(() => {});
+    pushAnswerToStash(text);
+    this.innerText = '✅已存入暂存';
+    this.classList.add('copied');
+    setTimeout(() => { this.innerText = '复制回答'; this.classList.remove('copied'); }, 1500);
+  };
+  btnContainer.appendChild(copyBtn);
+  div.appendChild(btnContainer);
+}
+
+/* ---------- 初始化 ---------- */
+(function initCloudModel() {
+  const boot = function () {
+    loadCloudSelection();
+    applyCloudSelectionToUI();
+    updateHistoryCount();
+    // 点击弹窗外部或按 Esc 关闭
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') {
+        const bd = document.getElementById('cloudModalBackdrop');
+        if (bd && bd.classList.contains('open')) closeCloudModelModal();
+      }
+    });
+  };
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', boot);
+  } else {
+    boot();
+  }
+})();
 
 let comfyWs = null;
 let _comfyReconnectTimer = null;   // 重连去重：保证同一时刻只有一个待执行重连
@@ -10263,6 +11545,9 @@ function openGraphViewer(workflowId) {
         workflowName: isNew ? '新建工作流' : (wf.name || '未命名'),
         workflow: sourceWorkflow,
         layout: isNew ? null : (wf._layout || null),
+        // ★ 把保存的组一并带进链路图，再次打开时组框仍在
+        groups: isNew ? [] : (Array.isArray(wf._groups) ? wf._groups : []),
+        groupSeq: isNew ? 1 : (wf._groupSeq || 1),
         seedSnapshot,
         timestamp: Date.now()
     }));
@@ -10609,6 +11894,8 @@ window.addEventListener('message', function(e) {
                 name: name,
                 json: JSON.stringify(d.workflow, null, 2),
                 _layout: d.layout || null,
+                _groups: Array.isArray(d.groups) ? d.groups : [],
+                _groupSeq: d.groupSeq || 1,
                 _restoreBase: JSON.parse(JSON.stringify(d.workflow)),
                 createdAt: new Date().toISOString(),
                 updatedAt: new Date().toISOString()
@@ -10655,6 +11942,9 @@ window.addEventListener('message', function(e) {
         if (d.workflowName) wf.name = d.workflowName;
 
         wf._layout = (d.layout && typeof d.layout === 'object') ? d.layout : null;
+        // ★ 保存链路图的组数据（再次打开链路图时恢复）
+        wf._groups = Array.isArray(d.groups) ? d.groups : [];
+        wf._groupSeq = d.groupSeq || 0;
 
         if (d.seedStates && typeof d.seedStates === 'object') {
             seedStates[d.workflowId] = d.seedStates;
@@ -11398,8 +12688,6 @@ itemDiv.addEventListener('contextmenu', function(e) {
     container.appendChild(panel);
   }
 }
-
-
 
 function createParamsPanel(nodeId, node, params) {
   const panel = document.createElement('div');
@@ -14688,6 +15976,8 @@ function _setExecBtnState(state) {
             fill.style.width = '0%';
             fill.dataset.fake = '';
         }
+        const stepEl0 = document.getElementById('execStepCount');
+        if (stepEl0) stepEl0.textContent = '';
     }
 
     if (state === 'idle') {
@@ -16630,7 +17920,21 @@ function countWorkflowImageInputs() {
         const t = String(node.class_type || node.type || '').toLowerCase();
         /* 只认官方 LoadImage。
            BlueBoxLoadImage 的图片来自节点内部，不走主页图库注入，
-           算进来会让框数和用户认知脱节。 */
+           算进来会让框数和用户认知脱节。
+
+           ★ 不把 LoadVideo 算进来
+           ------------------------------------------------------------
+           这里返回的是【图片槽位数】。它被多处当作「第几号参考图」
+           的基准来用：
+             · 图库缩略图上的红色编号标记（1、2、3…）
+             · 「设为第 N 参考图」菜单
+             · 注入时第 N 个 LoadImage 节点 ← 槽位 N 的严格对应
+           如果把视频也算进来，编号就会错位 —— 图片槽位 2 其实指向
+           第 2 张图，却因为前面插了视频而变号。
+
+           视频输入另行用 getWorkflowVideoInputNodes() 单独识别，
+           在网格末尾作为独立格子显示（见 _appendVideoRefCells），
+           不参与这套编号体系。 */
         if (t === 'loadimage') n++;
     }
     return n;
@@ -17671,10 +18975,177 @@ function renderRefGrid(area, slotCount) {
     if (cmpBtn) cmpBtn.disabled = !main;
     if (dlBtn) dlBtn.disabled = !main;
 
+    /* ★ 视频输入槽位（最多 2 个）
+       ------------------------------------------------------------
+       图片槽位保持原样（1..N 严格对应 LoadImage 节点顺序），
+       视频节点【不占用槽位编号】，而是在网格末尾追加独立的视频格。
+
+       为什么不对视频编号：
+         图片槽位的编号是「第几个 LoadImage 节点」的约定，被
+         注入逻辑、图库里的 red 标记、「设为第 N 参考图」菜单
+         全部依赖。把视频混进编号会把这些约定全部打乱。
+
+       为什么显示出来：
+         之前 LoadVideo 节点在主页上完全看不见 ——
+            · 它不产生槽位，网格不出现
+            · 注入视频时只发一条「📤 已注入视频」的消息
+         用户无法确认「当前选中的视频到底被用在哪里」，也没法
+         像图片那样直观看到工作流需要几路视频输入。
+
+       视频格的视觉标识：中间的播放三角 + 胶片齿带，
+       和图片格一眼可分（见 _buildVideoRefCell）。
+       最多支持 2 个视频节点，超过时只显示前 2 个并给出提示。 */
+    try {
+        _appendVideoRefCells(grid, area);
+    } catch (e) {
+        console.warn('[参考图网格] 追加视频槽位失败:', e);
+    }
+
     /* 渲染完立刻按容器实际尺寸算一次，让格子铺满。
        拖拽改尺寸时由 observeRefGridResize() 里的 ResizeObserver 负责重排。 */
     requestAnimationFrame(layoutRefGrid);
     observeRefGridResize();
+}
+
+/* ============================================================
+ *  ★ 视频输入节点槽位
+ * ------------------------------------------------------------
+ *  工作流里可能同时有 LoadImage 和 LoadVideo：
+ *    · LoadImage → 走原来的图片槽位（编号 1..N）
+ *    · LoadVideo → 走这里的视频格（不编号，最多 2 个）
+ * ============================================================ */
+
+/**
+ * 找出当前工作流里的视频输入节点（按工作流里的顺序）。
+ * @returns {string[]} 节点 id 数组
+ */
+function getWorkflowVideoInputNodes() {
+    const wf = getCurrentWorkflowObj();
+    if (!wf) return [];
+    const out = [];
+    for (const k in wf) {
+        const node = wf[k];
+        if (!node) continue;
+        const t = String(node.class_type || node.type || '').toLowerCase();
+        if (t === 'loadvideo') out.push(k);
+    }
+    return out;
+}
+
+/**
+ * 往网格末尾追加视频格。
+ * @param {HTMLElement} grid  网格容器
+ * @param {HTMLElement} area  预览区容器
+ */
+function _appendVideoRefCells(grid, area) {
+    const videoNodes = getWorkflowVideoInputNodes();
+    /* 诊断：工作流里到底认到了几个视频节点。
+       打开 console 看这一行 —— 若显示 0，说明 class_type 没匹配上。 */
+    if (window._DEBUG_SOUND || window._DEBUG_VIDEO_SLOTS) {
+        const wf = getCurrentWorkflowObj();
+        const allTypes = wf ? Object.keys(wf).map(function (k) {
+            const n = wf[k];
+            return (n && (n.class_type || n.type)) || '(无)';
+        }) : [];
+        console.log('[视频槽位] 识别到 ' + videoNodes.length + ' 个 LoadVideo 节点', videoNodes);
+        console.log('[视频槽位] 工作流全部节点类型:', allTypes.join(', '));
+    }
+    if (videoNodes.length === 0) return;
+
+    const MAX_VIDEO_SLOTS = 2;
+    const shown = videoNodes.slice(0, MAX_VIDEO_SLOTS);
+
+    /* 当前图库里「最近使用」的视频 —— 与注入逻辑保持一致：
+       注入时如果当前选中不是视频，会取最后一个视频。
+
+       ★ currentItem 不能用
+       ------------------------------------------------------------
+       注入逻辑里的 currentItem 是 buildMainPageFinalWorkflow 的
+       局部变量，这里取不到（会抛 ReferenceError: currentItem is not
+       defined，整个函数因此中断，视频格一格都不会出现）。
+
+       改用和它同一套取法：图库预览选中的编号 → 否则 window.activeImage。
+       （与 13770 行那三行表达式完全一致。） */
+    let curItem = (typeof galleryPreviewIndex === 'number'
+        && galleryPreviewIndex >= 0 && imageLibrary[galleryPreviewIndex])
+        ? imageLibrary[galleryPreviewIndex]
+        : ((window.activeImage && window.activeImage.item) ? window.activeImage.item : null);
+    let videoItem = (curItem && window.VideoMode && window.VideoMode.isVideoItem(curItem))
+        ? curItem : null;
+    if (!videoItem) {
+        for (let i = imageLibrary.length - 1; i >= 0; i--) {
+            const it = imageLibrary[i];
+            if (it && window.VideoMode && window.VideoMode.isVideoItem(it)) {
+                videoItem = it;
+                break;
+            }
+        }
+    }
+
+    shown.forEach(function (nodeKey, idx) {
+        const cell = document.createElement('div');
+        cell.className = 'gallery-ref-cell gallery-video-cell';
+        cell.dataset.videoNode = nodeKey;
+        cell.dataset.videoIndex = String(idx + 1);
+
+        if (videoItem) {
+            const v = document.createElement('video');
+            v.src = videoItem.preview || videoItem.original;
+            v.muted = true;
+            v.defaultMuted = true;
+            v.preload = 'metadata';
+            v.playsInline = true;
+            v.setAttribute('playsinline', '');
+            v.draggable = false;
+            v.className = 'gallery-ref-media';
+            v.addEventListener('loadedmetadata', function () {
+                try { v.currentTime = 0.001; } catch (e) { }
+            }, { once: true });
+            cell.appendChild(v);
+
+            /* 中间播放三角：图片格没有这个标记，一眼能区分 */
+            const pi = document.createElement('div');
+            pi.className = 'gallery-video-play';
+            pi.innerHTML = '<svg viewBox="0 0 24 24" fill="currentColor">'
+                + '<path d="M8 5v14l11-7z"/></svg>';
+            cell.appendChild(pi);
+
+            /* 胶片齿带（与图库缩略图一致） */
+            const badge = document.createElement('div');
+            badge.className = 'gallery-video-badge';
+            cell.appendChild(badge);
+
+            cell.title = (videoItem.name || '视频') + '（第 ' + (idx + 1) + ' 路视频输入，点击看大图）';
+
+            cell.addEventListener('click', function (e) {
+                e.stopPropagation();
+                if (typeof showZoomWindow === 'function') {
+                    showZoomWindow(videoItem.original, videoItem);
+                }
+            });
+        } else {
+            /* 没有视频素材：显示空位提示 */
+            cell.classList.add('is-empty');
+            const ph = document.createElement('div');
+            ph.className = 'gallery-ref-placeholder';
+            ph.textContent = '拖入视频';
+            cell.appendChild(ph);
+        }
+
+        /* 序号标记：视频格用 V1 / V2，与图片的 1 / 2 区分 */
+        const num = document.createElement('div');
+        num.className = 'gallery-ref-num gallery-ref-num-video';
+        num.textContent = 'V' + (idx + 1);
+        cell.appendChild(num);
+
+        grid.appendChild(cell);
+    });
+
+    /* 超过 2 个视频节点：提示前面只显示了 2 个 */
+    if (videoNodes.length > MAX_VIDEO_SLOTS) {
+        appendSystemMsg('⚠️ 工作流有 ' + videoNodes.length
+            + ' 个 LoadVideo 节点，主页只显示前 ' + MAX_VIDEO_SLOTS + ' 个');
+    }
 }
 
 /* ============================================================
@@ -17873,10 +19344,21 @@ function refreshGalleryPreview() {
     }
 
     /* ★ 多参考图模式：工作流有 ≥2 个图输入时，用网格替代单图预览。
-       提前 return，下面的单图逻辑完全不执行。 */
+       提前 return，下面的单图逻辑完全不执行。
+
+       ★ 视频输入也参与「要不要进网格」的判断
+       ------------------------------------------------------------
+       原来只看图片数（_refCount）。于是：
+         · 1 图 + 1 视频 → _refCount = 1 → 不进网格 → 视频格没机会显示
+         · 0 图 + 2 视频 → _refCount = 0 → 不进网格
+
+       这里把视频节点数加上去，只是决定【是否进入网格模式】，
+       不影响图片槽位编号（编号仍然严格对应 LoadImage 节点顺序）。 */
     const _refArea = document.getElementById('galleryPreviewArea');
     const _refCount = getRefSlotCount();
-    if (_refArea && _refCount >= 2) {
+    const _videoNodeCount = (typeof getWorkflowVideoInputNodes === 'function')
+        ? getWorkflowVideoInputNodes().length : 0;
+    if (_refArea && (_refCount + _videoNodeCount) >= 2) {
         /* ★ 进入多框模式时清掉「空白态」标记
            ------------------------------------------------------------
            这个标记是单图模式用的。多框模式下如果它还留着，
@@ -20223,7 +21705,9 @@ function saveScheme(schemeId) {
   const config = {
     bgMainColor: bgMainColor.value,
     bgCardColor: bgCardColor.value,
-    accentColor: accentColor.value
+    accentColor: accentColor.value,
+    cardBorderTheme: (document.getElementById('cardBorderTheme') || {}).value || 'default',
+    progressColor: (document.getElementById('progressColor') || {}).value || getDefaultProgressColor()
   };
   schemes[schemeId] = config;
   localStorage.setItem(SCHEMES_STORAGE_KEY, JSON.stringify(schemes));
@@ -20240,6 +21724,8 @@ function applyScheme(schemeId) {
   bgMainColor.value = config.bgMainColor;
   bgCardColor.value = config.bgCardColor;
   accentColor.value = config.accentColor;
+  { const _pSel = document.getElementById('progressColor'); if (_pSel) _pSel.value = /^#[0-9a-f]{6}$/i.test(config.progressColor || '') ? config.progressColor : getDefaultProgressColor(); }
+  { const _bSel = document.getElementById('cardBorderTheme'); if (_bSel) _bSel.value = (config.cardBorderTheme === 'bevel' || config.cardBorderTheme === 'corner' || config.cardBorderTheme === 'flow' || config.cardBorderTheme === 'zh') ? config.cardBorderTheme : 'default'; }
   applySettings();
   updateSchemeButtons(schemeId);
   appendSystemMsg('🎨 已切换到配色方案 ' + schemeId);
@@ -20247,19 +21733,9 @@ function applyScheme(schemeId) {
 
 function updateSchemeButtons(activeSchemeId = null) {
   const schemes = loadSchemes();
-  const buttons = document.querySelectorAll('.scheme-btn');
-  buttons.forEach(btn => {
+  /* 保存/启用皮肤按钮（data-scheme = 1..3） */
+  document.querySelectorAll('.scheme-btn').forEach(btn => {
     const id = btn.dataset.scheme;
-    if (id === '1') {
-      btn.classList.remove('active-scheme');
-      btn.style.background = '#3a3a3e';
-      btn.style.borderColor = 'rgba(255,255,255,0.2)';
-      btn.style.color = '#ffffff';
-      btn.style.borderWidth = '1px';
-      btn.style.fontSize = '13px';
-      btn.textContent = '默认皮肤';
-      return;
-    }
     const hasScheme = schemes[id] !== undefined;
     btn.classList.remove('active-scheme');
     btn.style.background = '#3a3a3e';
@@ -20269,7 +21745,7 @@ function updateSchemeButtons(activeSchemeId = null) {
     btn.style.fontSize = '13px';
     if (activeSchemeId === id) {
       btn.classList.add('active-scheme');
-      btn.textContent = '✅ 启用皮肤' + id;
+      btn.textContent = '启用皮肤' + id;
       const scheme = schemes[id];
       if (scheme) {
         btn.style.background = scheme.bgCardColor || '#323232';
@@ -20277,7 +21753,6 @@ function updateSchemeButtons(activeSchemeId = null) {
         btn.style.color = brightness < 128 ? '#ffffff' : '#1d1d1f';
         btn.style.borderColor = scheme.accentColor || 'var(--accent-color)';
         btn.style.borderWidth = '2px';
-        btn.style.fontSize = '13px';
       }
     } else if (hasScheme) {
       btn.textContent = '启用皮肤' + id;
@@ -20286,44 +21761,81 @@ function updateSchemeButtons(activeSchemeId = null) {
         btn.style.background = scheme.bgCardColor || '#323232';
         const brightness = getColorBrightness(scheme.bgCardColor || '#323232');
         btn.style.color = brightness < 128 ? '#ffffff' : '#1d1d1f';
-        btn.style.fontSize = '13px';
       }
     } else {
       btn.textContent = '保存皮肤' + id;
-      btn.style.background = '#3a3a3e';
-      btn.style.color = '#ffffff';
-      btn.style.fontSize = '13px';
+    }
+  });
+  /* 四个默认皮肤按钮：当前设置与该预设一致时高亮边框（不显示勾） */
+  const curMain = (bgMainColor && bgMainColor.value) ? bgMainColor.value.toLowerCase() : '';
+  const curCard = (bgCardColor && bgCardColor.value) ? bgCardColor.value.toLowerCase() : '';
+  const curAcc = (accentColor && accentColor.value) ? accentColor.value.toLowerCase() : '';
+  const _pElD = document.getElementById('progressColor');
+  const curProg = _pElD ? String(_pElD.value || '').toLowerCase() : '';
+  const _bElD = document.getElementById('cardBorderTheme');
+  const curBorder = _bElD ? String(_bElD.value || '') : '';
+  document.querySelectorAll('.default-skin-btn').forEach(btn => {
+    const def = DEFAULT_SKINS[btn.dataset.defaultSkin];
+    btn.classList.remove('active-scheme');
+    btn.style.background = '#3a3a3e';
+    btn.style.borderColor = 'rgba(255,255,255,0.2)';
+    btn.style.color = '#ffffff';
+    btn.style.borderWidth = '1px';
+    if (def && curMain === def.bgMain.toLowerCase()
+        && curCard === def.bgCard.toLowerCase()
+        && curAcc === def.accent.toLowerCase()
+        && curProg === def.progress.toLowerCase()
+        && curBorder === def.border) {
+      btn.classList.add('active-scheme');
+      btn.style.borderColor = def.accent;
+      btn.style.borderWidth = '2px';
     }
   });
 }
 
+/* ★ 四个默认皮肤预设（数值来自用户设定） */
+const DEFAULT_SKINS = {
+  '1': { name: '默认立体', bgMain: '#000000', bgCard: '#282828', accent: '#007BFF', progress: '#1C90C8', border: 'bevel' },
+  '2': { name: '默认花卉', bgMain: '#B4B4B4', bgCard: '#C8C8C8', accent: '#645500', progress: '#A5C87D', border: 'corner' },
+  '3': { name: '默认波普', bgMain: '#00FFD9', bgCard: '#2C6D6D', accent: '#FFC800', progress: '#FF943D', border: 'default' },
+  '4': { name: '默认中式', bgMain: '#7E7067', bgCard: '#473024', accent: '#E17B37', progress: '#E17B37', border: 'zh' },
+};
+
+function applyDefaultSkin(id) {
+  const p = DEFAULT_SKINS[String(id)];
+  if (!p) return;
+  if (bgMainColor) bgMainColor.value = p.bgMain;
+  if (bgCardColor) bgCardColor.value = p.bgCard;
+  if (accentColor) accentColor.value = p.accent;
+  { const _p = document.getElementById('progressColor'); if (_p) _p.value = p.progress; }
+  { const _b = document.getElementById('cardBorderTheme'); if (_b) _b.value = p.border; }
+  applySettings();
+  saveSettings();
+  updateSchemeButtons();
+  appendSystemMsg('🎨 已切换到皮肤「' + p.name + '」');
+}
+
 function initSchemeButtons() {
-  const buttons = document.querySelectorAll('.scheme-btn');
-  buttons.forEach(btn => {
+  /* 保存/启用皮肤按钮（data-scheme = 1..3） */
+  document.querySelectorAll('.scheme-btn').forEach(btn => {
     btn.addEventListener('click', function(e) {
       e.stopPropagation();
       const schemeId = this.dataset.scheme;
       const schemes = loadSchemes();
-
-      if (schemeId === '1') {
-  bgMainColor.value = getDefaultBgMain(); 
-  bgCardColor.value = getDefaultBgCard();
-  accentColor.value = getDefaultAccent();
-  applySettings();
-  saveSettings();
-  appendSystemMsg('🎨 已恢复默认皮肤');
-  return;
-}
-
-      if (this.textContent.startsWith('保存')) {
+      if (this.textContent.indexOf('保存') === 0) {
         saveScheme(schemeId);
+      } else if (schemes[schemeId]) {
+        applyScheme(schemeId);
       } else {
-        if (schemes[schemeId]) {
-          applyScheme(schemeId);
-        } else {
-          appendSystemMsg('⚠️ 配色方案 ' + schemeId + ' 不存在，请先保存');
-        }
+        appendSystemMsg('⚠️ 配色方案 ' + schemeId + ' 不存在，请先保存');
       }
+    });
+  });
+  /* 四个默认皮肤按钮 */
+  document.querySelectorAll('.default-skin-btn').forEach(btn => {
+    btn.addEventListener('click', function(e) {
+      e.stopPropagation();
+      applyDefaultSkin(this.dataset.defaultSkin);
     });
   });
   updateSchemeButtons();
@@ -20342,6 +21854,8 @@ function createSmoothScaler(getTransform, setTransform, applyFn, speed = 0.22) {
   let anchorScale = null;
   let anchorTx = 0;
   let anchorTy = 0;
+  let curSpeed = speed;   /* ★ finish() 期间临时提速，仍由 tick 单调收敛，避免双动画叠加导致闪烁 */
+  let finishBoostUntil = 0;
 
   function tick() {
     if (target === null) { rafId = null; return; }
@@ -20349,7 +21863,11 @@ function createSmoothScaler(getTransform, setTransform, applyFn, speed = 0.22) {
     const t = getTransform();
     const diff = target - t.scale;
 
+    if (finishBoostUntil && performance.now() > finishBoostUntil) { finishBoostUntil = 0; curSpeed = speed; }
+
     if (Math.abs(diff) < 0.002) {
+      curSpeed = speed;
+      finishBoostUntil = 0;
       t.scale = target;
       if (anchorScale !== null && anchorScale > 0) {
         const r = target / anchorScale;
@@ -20364,7 +21882,7 @@ function createSmoothScaler(getTransform, setTransform, applyFn, speed = 0.22) {
       return;
     }
 
-    t.scale = t.scale + diff * speed;
+    t.scale = t.scale + diff * curSpeed;
 
     if (anchorScale !== null && anchorScale > 0) {
       const r = t.scale / anchorScale;
@@ -20432,6 +21950,20 @@ function createSmoothScaler(getTransform, setTransform, applyFn, speed = 0.22) {
       if (!rafId) rafId = requestAnimationFrame(tick);
     },
 
+   /* ★ 立即对齐到当前 target 并停止缓动。
+      滚轮停止后用这个收尾，不再等 5%/帧 的指数收敛 */
+   /* ★ 平滑收尾：不再“瞬移”到 target（会看到跳动），
+      而是把当前帧到 target 的剩余差距在 ~140ms 内缓出补齐。 */
+   /* ★ 收尾：不再另起一套动画（两套 rAF 交替插值会让画面“大小闪烁”），
+      而是让同一条 tick 临时提速（140ms 内走完剩余路程），
+      缩放仍然单调逼近目标，不会跳、也不会来回抖。 */
+   finish() {
+      if (target === null) return;
+      /* 把速度临时拉高，tick 会继续用自身逻辑单调收敛 */
+      curSpeed = Math.max(speed, 0.42);
+      finishBoostUntil = performance.now() + 140;
+      if (!rafId) rafId = requestAnimationFrame(tick);
+   },
    stop() {
       target = null;
       anchorScale = null;
@@ -22358,6 +23890,9 @@ function setUIMode(mode) {
 
   applySnapshotCollapsed();
 
+  /* ★ 角花主题：切到图像模式时确保四角角饰已注入（页面加载时可能尚未进入图像模式） */
+  if (typeof applyCardBorderTheme === 'function') applyCardBorderTheme();
+
   if (mode === 'chat') {
     const box = document.getElementById('chatBox');
     if (box) box.scrollTop = box.scrollHeight;
@@ -23456,6 +24991,22 @@ function initStashWindow() {
     window.addEventListener('resize', clampStashToViewport);
 }
 
+/* ★ 临时调试：把立体边框的实际计算值写到 localStorage，便于诊断
+   （在控制台运行 window.bevelDebug() 可打印到 console） */
+window.bevelDebug = function () {
+  const e = document.querySelector('.gallery-card') || document.querySelector('.top-nav');
+  if (!e) return null;
+  const cs = getComputedStyle(e);
+  const out = {
+    bodyClass: document.body.className,
+    bevelLight: cs.getPropertyValue('--bevel-light').trim(),
+    bevelDark: cs.getPropertyValue('--bevel-dark').trim(),
+    boxShadow: cs.boxShadow,
+    bg: cs.backgroundColor
+  };
+  try { console.log(JSON.stringify(out, null, 1)); } catch (err) {}
+  return out;
+};
 /* 供「复制回答」调用：写入暂存区并自动打开 */
 function pushAnswerToStash(text) {
     const ta = document.getElementById('stashTextarea');
@@ -23490,12 +25041,38 @@ function pushAnswerToStash(text) {
   <div class="stash-resize-grip" title="拖动调整大小（上限 768×512）"></div>
 </div>
 
+    <!-- ★ 云端模型选择弹窗 -->
+    <div class="cloud-modal-backdrop" id="cloudModalBackdrop" onclick="if(event.target===this) closeCloudModelModal()">
+      <div class="cloud-modal" role="dialog" aria-modal="true" aria-label="云端模型">
+        <div class="cloud-modal-head">
+          <div class="cloud-modal-title">
+            <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg>
+            云端模型（OpenAI 兼容 API）
+          </div>
+          <button class="cloud-modal-close" onclick="closeCloudModelModal()" title="关闭">✕</button>
+        </div>
+        <p class="cloud-modal-hint">
+          选好后在对话模式直接发送即可，支持上传图片让模型看图反推提示词。<br>
+          API Key 只保存在本机 <code>cloud-models.json</code>，不会写进页面或 localStorage。
+        </p>
+        <div class="cloud-current" id="cloudCurrentState"></div>
+        <div id="cloudModalGroups"></div>
+        <div class="cloud-footer">
+          <span id="cloudFooterState">当前：本地 Ollama</span>
+          <div style="display:flex; gap:8px;">
+            <button id="cloudBackOllamaBtn" onclick="setCloudSelection(null); renderCloudModal();">切回 Ollama</button>
+            <button class="primary" onclick="closeCloudModelModal()">完成</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <!-- ★ 设置面板宿主：仅作为层叠上下文容器存在
          用 display:contents 让它自身不生成盒子，
          子元素面板的 fixed 定位与 z-index 直接生效，
          不会被宿主自身的 display:none 连带隐藏。 -->
     <div id="settingsPanelHost" style="display:contents;">
-      <div class="settings-panel" id="settingsPanel" style="position:fixed; z-index:2000; width:427px; min-width:340px; max-height:60vh; overflow-y:auto; display:none; opacity:0; transition:all 0.25s ease;">
+      <div class="settings-panel" id="settingsPanel" style="position:fixed; z-index:2000; width:427px; min-width:340px; max-height:80vh; overflow-y:auto; display:none; opacity:0; transition:all 0.25s ease;">
         <div style="display:grid;grid-template-columns:1fr 1fr 1fr auto;gap:6px;align-items:end;margin-bottom:8px;">
   <div class="setting-item">
     <label>最大上下文</label>
@@ -23575,35 +25152,47 @@ function pushAnswerToStash(text) {
           </div>
           <div class="setting-item">
             <label>进度色</label>
-            <input type="color" id="progressColor" value="#ff8c1a" style="height:40px;width:100%;" title="执行/批处理按钮上橙色进度条的颜色">
+            <input type="color" id="progressColor" value="#1C90C8" style="height:40px;width:100%;" title="执行/批处理按钮上橙色进度条的颜色">
           </div>
-          <!-- ★ 界面音效开关
+          <!-- ★ 边框主题：控制卡片边框的视觉风格 -->
+          <div class="setting-item" style="grid-column:1 / -1;">
+            <label>边框主题</label>
+            <select id="cardBorderTheme" style="width:100%;padding:4px 6px;background:var(--bg-input);color:var(--text-primary);border:1px solid var(--border-color);border-radius:var(--radius-sm);font-size:11px;outline:none;">
+              <option value="default">简洁</option>
+              <option value="bevel">立体</option>`r`n              <option value="corner">花卉</option>
+              <option value="flow">流光</option>
+              <option value="zh">中式</option>
+            </select>
+          </div>
+
+        </div>
+        <!-- ★ 第一行：四个默认皮肤预设（同一行等宽等高） -->
+        <div style="display:flex;gap:4px;align-items:stretch;">
+  <button class="btn btn-sm default-skin-btn" data-default-skin="1" style="flex:1;min-width:0;height:28px;padding:0 4px;font-size:13px;display:flex;align-items:center;justify-content:center;">默认立体</button>
+  <button class="btn btn-sm default-skin-btn" data-default-skin="2" style="flex:1;min-width:0;height:28px;padding:0 4px;font-size:13px;display:flex;align-items:center;justify-content:center;">默认花卉</button>
+  <button class="btn btn-sm default-skin-btn" data-default-skin="3" style="flex:1;min-width:0;height:28px;padding:0 4px;font-size:13px;display:flex;align-items:center;justify-content:center;">默认波普</button>
+  <button class="btn btn-sm default-skin-btn" data-default-skin="4" style="flex:1;min-width:0;height:28px;padding:0 4px;font-size:13px;display:flex;align-items:center;justify-content:center;">默认中式</button>
+</div>
+        <!-- ★ 第二行：三个保存/启用皮肤按钮 + 删除保存皮肤（同一行） -->
+        <div style="display:flex;gap:4px;align-items:stretch;margin-top:4px;">
+  <button class="btn btn-sm scheme-btn" data-scheme="1" style="flex:1;min-width:0;height:28px;padding:0 4px;font-size:13px;display:flex;align-items:center;justify-content:center;">保存皮肤1</button>
+  <button class="btn btn-sm scheme-btn" data-scheme="2" style="flex:1;min-width:0;height:28px;padding:0 4px;font-size:13px;display:flex;align-items:center;justify-content:center;">保存皮肤2</button>
+  <button class="btn btn-sm scheme-btn" data-scheme="3" style="flex:1;min-width:0;height:28px;padding:0 4px;font-size:13px;display:flex;align-items:center;justify-content:center;">保存皮肤3</button>
+  <button class="jelly-sm jelly-delete-all" id="resetSettings" style="flex:1.35;min-width:0;height:28px;padding:0 8px;font-size:13px;">删除保存皮肤</button>
+</div>        <!-- ★ 音效控件放在弹窗最下面 -->
+          <!-- ★ 界面音效开关（与音量滑块同一行，与上方皮肤按钮留出间距）
                音效默认开启；关掉后连 AudioContext 都不会创建，
                不会占用任何系统音频资源。 -->
-          <div class="setting-item">
-            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;user-select:none;">
+          <div style="display:flex;align-items:center;gap:10px;margin-top:10px;">
+            <label style="display:flex;align-items:center;gap:6px;cursor:pointer;user-select:none;white-space:nowrap;">
               <input type="checkbox" id="soundEnabledToggle" checked style="width:16px;height:16px;cursor:pointer;">
               <span>界面音效</span>
             </label>
-            <div style="display:flex;align-items:center;gap:8px;margin-top:6px;">
-              <span style="font-size:11px;color:var(--text-secondary);white-space:nowrap;">音量</span>
-              <input type="range" id="soundVolumeRange" min="0" max="100" value="22"
-                     style="flex:1;min-width:0;cursor:pointer;">
-              <span id="soundVolumeLabel" style="font-size:11px;color:var(--text-secondary);width:32px;text-align:right;">22%</span>
-            </div>
+            <span style="font-size:11px;color:var(--text-secondary);white-space:nowrap;">音量</span>
+            <input type="range" id="soundVolumeRange" min="0" max="100" value="22"
+                   style="flex:1;min-width:0;cursor:pointer;">
+            <span id="soundVolumeLabel" style="font-size:11px;color:var(--text-secondary);width:32px;text-align:right;">22%</span>
           </div>
-        </div>
-        <!-- ★ 四个按钮同一行等宽等高
-             原来 scheme-btn（btn-sm + 内联 padding）与 jelly-sm 的
-             height/font/padding 各不相同，导致「删除所有方案」比前三个
-             矮一截且底部不齐。这里统一：弹性等宽 + 固定行高 +
-             内容垂直居中，四者基线一致。 -->
-        <div style="display:flex;gap:4px;align-items:stretch;">
-  <button class="btn btn-sm scheme-btn" data-scheme="1" style="flex:1;min-width:0;height:28px;padding:0 4px;font-size:10px;display:flex;align-items:center;justify-content:center;">默认皮肤</button>
-  <button class="btn btn-sm scheme-btn" data-scheme="2" style="flex:1;min-width:0;height:28px;padding:0 4px;font-size:10px;display:flex;align-items:center;justify-content:center;">保存皮肤1</button>
-  <button class="btn btn-sm scheme-btn" data-scheme="3" style="flex:1;min-width:0;height:28px;padding:0 4px;font-size:10px;display:flex;align-items:center;justify-content:center;">保存皮肤2</button>
-  <button class="jelly-sm jelly-delete-all" id="resetSettings" style="flex:1.35;min-width:0;height:28px;padding:0 8px;font-size:12px;">删除所有方案</button>
-</div>
       </div>
     </div>
 </body>

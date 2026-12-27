@@ -503,6 +503,255 @@ class ThumbHandler(BaseHTTPRequestHandler):
     #  上传本地视频（供编辑器处理）
     # ----------------------------------------------------------------
 
+    # ----------------------------------------------------------------
+    #  云端模型（OpenAI 兼容 API 代理）
+    # ----------------------------------------------------------------
+
+    def _cloud_config_path(self):
+        return os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'cloud-models.json'))
+
+    def _cloud_state(self):
+        """有状态存储：内存 dict（进程内）+ 可选磁盘 cloud-models.json（持久化）。"""
+        st = getattr(ThumbHandler, '_cloud_state_mem', None)
+        if st is None:
+            st = {'providers': {}}
+            ThumbHandler._cloud_state_mem = st
+        return st
+
+    def _cloud_disk_read(self):
+        try:
+            with open(self._cloud_config_path(), 'r', encoding='utf-8') as f:
+                data = json.load(f)
+            return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+
+    def _cloud_load(self):
+        st = self._cloud_state()
+        disk = self._cloud_disk_read()
+        merged = {'providers': {}}
+        for src in (disk, st):
+            provs = src.get('providers') if isinstance(src.get('providers'), dict) else {}
+            for pid, p in provs.items():
+                if isinstance(p, dict):
+                    merged['providers'].setdefault(pid, {}).update(p)
+        st['providers'] = merged['providers']
+        return merged
+
+    def _cloud_save(self, data):
+        # 内存态始终生效（代理运行账户可能对项目目录没有写权限）
+        st = self._cloud_state()
+        st['providers'] = dict(data.get('providers') or {})
+        persisted = False
+        try:
+            tmp = self._cloud_config_path() + '.tmp'
+            with open(tmp, 'w', encoding='utf-8') as f:
+                json.dump(data, f, ensure_ascii=False, indent=2)
+            os.replace(tmp, self._cloud_config_path())
+            persisted = True
+        except Exception:
+            pass
+        return {'ok': True, 'persisted': persisted}
+
+    def _cloud_mask(self, key):
+        key = str(key or '')
+        if len(key) > 8:
+            return key[:4] + '****' + key[-4:]
+        return '****' if key else ''
+
+    def _cloud_models_public(self):
+        cfg = self._cloud_load()
+        providers = cfg.get('providers') if isinstance(cfg.get('providers'), dict) else {}
+        out = []
+        for pid, p in providers.items():
+            if not isinstance(p, dict):
+                continue
+            out.append({
+                'id': pid,
+                'baseUrl': p.get('baseUrl', ''),
+                'hasKey': bool(p.get('apiKey')),
+                'keyMasked': self._cloud_mask(p.get('apiKey', '')),
+                'smart': bool(p.get('smart')),
+                'maxInput': int(p.get('maxInput') or 1024),
+                'extraHeaders': p.get('extraHeaders') if isinstance(p.get('extraHeaders'), dict) else {},
+            })
+        return out
+
+    def _cloud_stream(self, resp, status):
+        """把上游 OpenAI 兼容流式响应原样转发给浏览器。"""
+        try:
+            self.send_response(status)
+            self._cors()
+            self.send_header('Content-Type', resp.headers.get('Content-Type') or 'text/event-stream; charset=utf-8')
+            self.send_header('Cache-Control', 'no-cache')
+            self.send_header('X-Accel-Buffering', 'no')
+            self.send_header('Connection', 'close')
+            self.end_headers()
+            self.close_connection = True
+            while True:
+                chunk = resp.read(4096)
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def _cloud_request(self, body, stream):
+        """转发一次 chat/completions 到上游。返回 (status, dict) 或 (200, None, raw) 或 None（已流式写出）。"""
+        import urllib.request as _ur
+        pid = body.get('provider', '')
+        cfg = self._cloud_load()
+        providers = cfg.get('providers') if isinstance(cfg.get('providers'), dict) else {}
+        p = providers.get(pid)
+        base = (p or {}).get('baseUrl', '')
+        if not base:
+            return 400, {'error': '未配置云端提供方：' + str(pid)}
+        base = str(base).rstrip('/')
+        url = base + '/chat/completions'
+        payload = {k: v for k, v in body.items() if k != 'provider'}
+        data = json.dumps(payload, ensure_ascii=False).encode('utf-8')
+        headers = {
+            'Content-Type': 'application/json',
+            'Accept': 'text/event-stream' if stream else 'application/json',
+            'User-Agent': 'BlueBox-UI/cloud-proxy',
+        }
+        key = (p or {}).get('apiKey', '')
+        if key:
+            headers['Authorization'] = 'Bearer ' + key
+        extra = (p or {}).get('extraHeaders')
+        if isinstance(extra, dict):
+            for k, v in extra.items():
+                try:
+                    headers[str(k)] = str(v)
+                except Exception:
+                    pass
+
+        req = _ur.Request(url, data=data, headers=headers, method='POST')
+        timeout = 600 if stream else 180
+        try:
+            resp = _ur.urlopen(req, timeout=timeout)
+        except _ur.HTTPError as e:
+            try:
+                err_body = e.read()
+            except Exception:
+                err_body = b''
+            return e.code, {'error': 'HTTP ' + str(e.code), 'detail': err_body.decode('utf-8', 'replace')[:2000]}
+        except Exception as e:
+            return 502, {'error': '请求上游失败: ' + str(e)}
+
+        try:
+            if stream:
+                self._cloud_stream(resp, getattr(resp, 'status', None) or 200)
+                return None
+            raw = resp.read(32 * 1024 * 1024)
+            return 200, None, raw
+        except Exception as e:
+            return 502, {'error': '读取上游响应失败: ' + str(e)}
+        finally:
+            try:
+                resp.close()
+            except Exception:
+                pass
+
+    def _cloud_json(self, status, data):
+        """把上游 JSON 原样返回（Content-Type 统一为 json）。"""
+        raw = data if isinstance(data, (bytes, bytearray)) else json.dumps(data, ensure_ascii=False).encode('utf-8')
+        try:
+            self.send_response(status)
+            self._cors()
+            self.send_header('Content-Type', 'application/json; charset=utf-8')
+            self.send_header('Content-Length', str(len(raw)))
+            self.send_header('Cache-Control', 'no-store')
+            self.end_headers()
+            self.wfile.write(raw)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def _handle_cloud(self):
+        """POST /cloud/chat —— 云端模型代理（OpenAI 兼容 chat/completions）。"""
+        try:
+            length = int(self.headers.get('Content-Length') or 0)
+        except Exception:
+            length = 0
+        if length <= 0 or length > 32 * 1024 * 1024:
+            self._json(400, {'error': 'invalid body size'})
+            return
+        try:
+            raw = self.rfile.read(length)
+            body = json.loads(raw.decode('utf-8'))
+            if not isinstance(body, dict):
+                raise ValueError('body must be an object')
+        except Exception as e:
+            self._json(400, {'error': '请求体解析失败: ' + str(e)})
+            return
+
+        stream = bool(body.get('stream'))
+        try:
+            result = self._cloud_request(body, stream)
+        except Exception as e:
+            self._json(500, {'error': '代理异常: ' + str(e)})
+            return
+        # ★ 只在流式且上游成功（resp 已直接写出）时返回 None；
+        #   非流式若返回 (200, None, raw) 需要把 raw 写回浏览器
+        if result is None:
+            return  # 流式已直接写出
+        status = result[0]
+        if len(result) == 2:
+            self._json(status, result[1])
+            return
+        _, _, raw_body = result
+        self._cloud_json(status, raw_body)
+
+    def _handle_cloud_config_save(self):
+        """POST /cloud/config —— 保存某个提供方的 baseUrl / apiKey。"""
+        try:
+            length = int(self.headers.get('Content-Length') or 0)
+        except Exception:
+            length = 0
+        if length <= 0 or length > 1024 * 1024:
+            self._json(400, {'ok': False, 'error': 'invalid body size'})
+            return
+        try:
+            body = json.loads(self.rfile.read(length).decode('utf-8'))
+            pid = str(body.get('id') or '').strip()
+            if not pid:
+                raise ValueError('missing id')
+        except Exception as e:
+            self._json(400, {'ok': False, 'error': str(e)})
+            return
+        cfg = self._cloud_load()
+        providers = cfg.setdefault('providers', {})
+        if not isinstance(providers, dict):
+            providers = {}
+            cfg['providers'] = providers
+        cur = providers.get(pid) if isinstance(providers.get(pid), dict) else {}
+        if 'baseUrl' in body:
+            cur['baseUrl'] = str(body.get('baseUrl') or '').strip()
+        if 'apiKey' in body:
+            new_key = str(body.get('apiKey') or '').strip()
+            if new_key and new_key != '__KEEP__':
+                cur['apiKey'] = new_key
+        if 'smart' in body and body.get('smart'):
+            cur['smart'] = True
+            if 'maxInput' in body:
+                try:
+                    cur['maxInput'] = max(256, min(4000, int(body.get('maxInput') or 1024)))
+                except Exception:
+                    pass
+        if 'extraHeaders' in body and isinstance(body.get('extraHeaders'), dict):
+            clean = {}
+            for k, v in body.get('extraHeaders').items():
+                k2 = str(k).strip()
+                if k2 and k2.lower() not in ('authorization', 'content-type', 'content-length', 'host'):
+                    clean[k2] = str(v)
+            cur['extraHeaders'] = clean
+        if 'clearKey' in body and body.get('clearKey'):
+            cur.pop('apiKey', None)
+        providers[pid] = cur
+        res = self._cloud_save(cfg)
+        self._json(200, {'ok': bool(res.get('ok')), 'persisted': bool(res.get('persisted')), 'providers': self._cloud_models_public()})
+
     def _handle_video_upload(self):
         """
         POST /video-upload
@@ -1504,6 +1753,14 @@ class ThumbHandler(BaseHTTPRequestHandler):
         if parsed.path == '/video-edit':
             self._handle_video_edit()
             return
+
+        # ★ 云端模型代理（OpenAI 兼容）
+        if parsed.path == '/cloud/chat':
+            self._handle_cloud()
+            return
+        if parsed.path == '/cloud/config':
+            self._handle_cloud_config_save()
+            return
         self._fail(404, 'not found')
 
 
@@ -1533,6 +1790,11 @@ class ThumbHandler(BaseHTTPRequestHandler):
             self.send_header('Content-Length', str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+            return
+
+        # ★ 云端提供方配置（只返回是否已配置 / 掩码后的 key，不返回明文）
+        if parsed.path == '/cloud/config':
+            self._json(200, {'ok': True, 'providers': self._cloud_models_public()})
             return
 
         if parsed.path != '/thumb':

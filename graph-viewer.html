@@ -14911,6 +14911,10 @@ function confirmApplyAndClose(newName) {
         workflowName: newName,
         workflow: JSON.parse(JSON.stringify(workflow)),
         layout: buildLayoutSnapshot(),
+        // ★ 组数据必须随「应用」一起回传主页并持久化，否则再次打开链路图时
+        //   groups 会被重置为空数组，组框全部消失。
+        groups: JSON.parse(JSON.stringify(groups || [])),
+        groupSeq: _groupSeq,
         seedStates: JSON.parse(JSON.stringify(graphSeedStates || { nodes: {} }))
     };
     if (window.opener && !window.opener.closed) {
@@ -16278,10 +16282,26 @@ function loadFromURL() {
     if (loadedData.layout && typeof loadedData.layout === 'object') {
         applyLayoutSnapshot(loadedData.layout);
     }
+    // ★ 恢复上次保存的组（没有则保持空数组）
+    if (Array.isArray(loadedData.groups)) {
+        groups = JSON.parse(JSON.stringify(loadedData.groups));
+        _groupSeq = loadedData.groupSeq || _calcGroupSeq(groups);
+    }
     freezeAllPositions();
     buildGraph(workflow);
     fitToScreen();
     return true;
+}
+
+/* 兼容：旧数据没有 groupSeq 时，从 id 里推一个安全的下一个序号，
+   避免新建组时和已有组 id 冲突。 */
+function _calcGroupSeq(list) {
+    let max = 0;
+    (list || []).forEach(g => {
+        const m = /^group_(\d+)$/.exec(String(g && g.id || ''));
+        if (m) max = Math.max(max, parseInt(m[1], 10));
+    });
+    return max + 1;
 }
 
 function applyLayoutSnapshot(layout) {
@@ -16338,6 +16358,11 @@ window.loadWorkflow = function(data) {
     window._originalWorkflowSnapshot = JSON.parse(JSON.stringify(data.workflow));
     workflow = data.workflow;
     if (data.layout && typeof data.layout === 'object') applyLayoutSnapshot(data.layout);
+    // ★ 通过 loadWorkflow 重新载入时同样恢复组
+    if (Array.isArray(data.groups)) {
+        groups = JSON.parse(JSON.stringify(data.groups));
+        _groupSeq = data.groupSeq || _calcGroupSeq(groups);
+    }
     freezeAllPositions();
     buildGraph(workflow);
     fitToScreen();

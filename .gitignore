@@ -43,3 +43,11 @@ comfy-root.txt
 # â˜… æ‰«æç¼“å­˜ï¼šæœ¬æœº ComfyUI åŒ…ä½ç½®ï¼ˆæ¯å°æœºå™¨ä¸åŒï¼‰
 comfy-cache.txt
 
+
+# ¡ï ÔÆÄ£ĞÍ API Key ÅäÖÃ£¨±¾»úÔËĞĞÌ¬£¬º¬ÃÜÔ¿£¬¾ø²»Ìá½»£©
+cloud-models.json
+# ±¾µØ²Î¿¼½Å±¾/¹¤×÷Á÷£¨Êı¾İÎÄ¼ş£¬·ÇÏîÄ¿Ô´Âë£©
+_ref_h3facerefine_nodes.py
+_ref_workflow.json
+# ±¸·İÎÄ¼ş
+index.html.bak-bevel-*
